@@ -5,6 +5,7 @@ use crate::{
         equipo,
         evento,
         health,
+        history,
         img_donation,
         instagram,
         logro,
@@ -193,6 +194,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .merge(metodo_donacion::routes())
         .merge(evento::routes())
         .merge(health::routes())
+        .merge(history::routes())
         .merge(noticia::routes())
         // Shared state and middleware
         .with_state(state)

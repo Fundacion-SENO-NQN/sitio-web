@@ -2,7 +2,10 @@ use crate::{
     AppState,
     auth::{auth_user::AuthUser, services::ADMIN_LOGROS},
     error::api_error::{ApiError, ApiResult},
-    models::logro::{ChangeOrderLogro, Logro, UpdateLogro},
+    models::{
+        history::{HistoryMethod, OrderSnapshotItem, order_snapshot, to_json, to_json_with_flag},
+        logro::{ChangeOrderLogro, Logro, UpdateLogro},
+    },
     repositories, utils,
 };
 use axum::{
@@ -12,7 +15,10 @@ use axum::{
     http::StatusCode,
     response::IntoResponse,
 };
-use std::{collections::HashSet, sync::Arc};
+use std::{
+    collections::{HashMap, HashSet},
+    sync::Arc,
+};
 
 /* ==========================================================
    GET ALL
@@ -48,7 +54,7 @@ pub async fn create_logro(
     State(state): State<Arc<AppState>>,
     mut multipart: Multipart,
 ) -> ApiResult<(StatusCode, Json<Logro>)> {
-    user.require(ADMIN_LOGROS)?;
+    let service_id = user.require_service(ADMIN_LOGROS)?;
 
     let mut titulo = String::new();
     let mut contenido = String::new();
@@ -157,6 +163,16 @@ pub async fn create_logro(
         }
     }
 
+    repositories::history::record(
+        &state.db,
+        user.id,
+        service_id,
+        HistoryMethod::Post,
+        None,
+        to_json(&logro),
+    )
+    .await;
+
     Ok((StatusCode::CREATED, Json(logro)))
 }
 
@@ -170,7 +186,7 @@ pub async fn patch_logro(
     Path(id): Path<i64>,
     mut multipart: Multipart,
 ) -> ApiResult<Json<Logro>> {
-    user.require(ADMIN_LOGROS)?;
+    let service_id = user.require_service(ADMIN_LOGROS)?;
 
     let mut titulo: Option<String> = None;
     let mut contenido: Option<String> = None;
@@ -251,6 +267,12 @@ pub async fn patch_logro(
         None
     };
 
+    let before_logro = repositories::logro::get_by_id(&state.db, id)
+        .await?
+        .ok_or(ApiError::NotFound)?;
+
+    let images_updated = !avif_images.is_empty();
+
     let update = UpdateLogro {
         titulo,
         contenido,
@@ -286,6 +308,16 @@ pub async fn patch_logro(
         }
     }
 
+    repositories::history::record(
+        &state.db,
+        user.id,
+        service_id,
+        HistoryMethod::Patch,
+        to_json(&before_logro),
+        to_json_with_flag(&logro, "imagenes_actualizadas", images_updated),
+    )
+    .await;
+
     Ok(Json(logro))
 }
 
@@ -298,7 +330,7 @@ pub async fn change_order_logros(
     State(state): State<Arc<AppState>>,
     Json(request): Json<Vec<ChangeOrderLogro>>,
 ) -> ApiResult<StatusCode> {
-    user.require(ADMIN_LOGROS)?;
+    let service_id = user.require_service(ADMIN_LOGROS)?;
 
     if request.is_empty() {
         return Err(ApiError::BadRequest(
@@ -325,7 +357,39 @@ pub async fn change_order_logros(
         }
     }
 
+    let existing_logros = repositories::logro::get_all(&state.db).await?;
+    let new_orders: HashMap<i64, i64> = request.iter().map(|item| (item.id, item.orden)).collect();
+    let before_items: Vec<OrderSnapshotItem> = existing_logros
+        .iter()
+        .filter(|item| new_orders.contains_key(&item.id))
+        .map(|item| OrderSnapshotItem {
+            id: item.id,
+            label: item.titulo.clone(),
+            orden: item.orden,
+        })
+        .collect();
+    let after_items: Vec<OrderSnapshotItem> = existing_logros
+        .iter()
+        .filter_map(|item| {
+            new_orders.get(&item.id).map(|&orden| OrderSnapshotItem {
+                id: item.id,
+                label: item.titulo.clone(),
+                orden,
+            })
+        })
+        .collect();
+
     repositories::logro::change_order(&state.db, request).await?;
+
+    repositories::history::record(
+        &state.db,
+        user.id,
+        service_id,
+        HistoryMethod::Put,
+        Some(order_snapshot("orden_logros", before_items)),
+        Some(order_snapshot("orden_logros", after_items)),
+    )
+    .await;
 
     Ok(StatusCode::NO_CONTENT)
 }
@@ -339,7 +403,7 @@ pub async fn delete_logro(
     State(state): State<Arc<AppState>>,
     Path(id): Path<i64>,
 ) -> ApiResult<Json<Logro>> {
-    user.require(ADMIN_LOGROS)?;
+    let service_id = user.require_service(ADMIN_LOGROS)?;
 
     let logro = repositories::logro::delete(&state.db, id).await?;
 
@@ -352,6 +416,16 @@ pub async fn delete_logro(
             );
         }
     }
+
+    repositories::history::record(
+        &state.db,
+        user.id,
+        service_id,
+        HistoryMethod::Delete,
+        to_json(&logro),
+        None,
+    )
+    .await;
 
     Ok(Json(logro))
 }

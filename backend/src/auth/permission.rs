@@ -5,12 +5,23 @@ impl AuthUserData {
         self.permissions.iter().any(|p| p.name == permission)
     }
 
+    pub fn service_id(&self, permission: &str) -> Option<i64> {
+        self.permissions
+            .iter()
+            .find(|p| p.name == permission)
+            .map(|p| p.id)
+    }
+
     pub fn require(&self, permission: &str) -> Result<(), ApiError> {
         if self.has_permission(permission) {
             Ok(())
         } else {
             Err(ApiError::Forbidden)
         }
+    }
+
+    pub fn require_service(&self, permission: &str) -> Result<i64, ApiError> {
+        self.service_id(permission).ok_or(ApiError::Forbidden)
     }
 
     pub fn require_any(&self, permissions: &[&str]) -> Result<(), ApiError> {
@@ -108,6 +119,43 @@ mod tests {
         let empty_user = mock_auth_user_data(vec![]);
         assert!(matches!(
             empty_user.require("read"),
+            Err(ApiError::Forbidden)
+        ));
+    }
+
+    #[test]
+    fn test_service_id_and_require_service() {
+        let user = AuthUserData {
+            id: 1,
+            auth_version: 1,
+            username: "testuser".to_string(),
+            role_id: 1,
+            permissions: vec![
+                Service {
+                    id: 10,
+                    name: "admin_bingo".to_string(),
+                    titulo: "Bingo".to_string(),
+                    url: "bingo".to_string(),
+                    created_at: Utc::now(),
+                },
+                Service {
+                    id: 22,
+                    name: "admin_noticias".to_string(),
+                    titulo: "Noticias".to_string(),
+                    url: "noticias".to_string(),
+                    created_at: Utc::now(),
+                },
+            ],
+        };
+
+        assert_eq!(user.service_id("admin_bingo"), Some(10));
+        assert_eq!(user.service_id("admin_noticias"), Some(22));
+        assert_eq!(user.service_id("admin_users"), None);
+
+        assert_eq!(user.require_service("admin_bingo").unwrap(), 10);
+        assert_eq!(user.require_service("admin_noticias").unwrap(), 22);
+        assert!(matches!(
+            user.require_service("admin_users"),
             Err(ApiError::Forbidden)
         ));
     }

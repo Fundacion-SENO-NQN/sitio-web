@@ -1,0 +1,1309 @@
+---
+export interface Props {
+  service: string
+  title: string
+}
+
+const { service, title } = Astro.props
+const modalId = `modal-historial-${service}`
+const titleId = `modal-historial-titulo-${service}`
+const searchId = `buscar-historial-${service}`
+---
+
+<service-history-modal
+  id={modalId}
+  class="modal adminModal historyModal oculto"
+  role="dialog"
+  aria-modal="true"
+  aria-hidden="true"
+  aria-labelledby={titleId}
+  data-history-service={service}
+  data-history-title={title}
+  tabindex="-1"
+>
+  <div class="modalBackdrop historyModal__backdrop" data-history-close aria-hidden="true"></div>
+
+  <div class="modalContent modalLarge historyModal__content">
+    <header class="modalHeader historyModal__header">
+      <div class="modalHeaderContent">
+        <p class="modalSectionLabel">Registro de actividad</p>
+        <h2 id={titleId}>Historial · {title}</h2>
+        <p>Consultá quién realizó cada cambio y compará el estado anterior y posterior.</p>
+      </div>
+
+      <div class="historyModal__headerActions">
+        <button
+          type="button"
+          class="button buttonGhost buttonSmall"
+          data-history-refresh
+          aria-label="Actualizar historial"
+        >
+          Actualizar
+        </button>
+
+        <button
+          type="button"
+          class="modalClose"
+          data-history-close
+          aria-label="Cerrar historial"
+        >
+          <span aria-hidden="true">×</span>
+        </button>
+      </div>
+    </header>
+
+    <div class="historyModal__filters">
+      <label class="historyModal__search" for={searchId}>
+        <span class="srOnly">Buscar en el historial</span>
+        <span class="historyModal__searchIcon" aria-hidden="true">⌕</span>
+        <input
+          id={searchId}
+          type="search"
+          placeholder="Buscar por usuario, acción, campo o valor..."
+          autocomplete="off"
+          data-history-search
+        />
+      </label>
+
+      <div
+        class="historyModal__methods"
+        role="group"
+        aria-label="Filtrar por acción"
+        data-history-methods
+      >
+        <button
+          type="button"
+          class="historyMethodFilter is-active"
+          data-method=""
+          aria-pressed="true"
+        >
+          Todos
+        </button>
+        <button
+          type="button"
+          class="historyMethodFilter historyMethodFilter--create"
+          data-method="POST"
+          aria-pressed="false"
+        >
+          Creaciones
+        </button>
+        <button
+          type="button"
+          class="historyMethodFilter historyMethodFilter--update"
+          data-method="PATCH"
+          aria-pressed="false"
+        >
+          Ediciones
+        </button>
+        <button
+          type="button"
+          class="historyMethodFilter historyMethodFilter--replace"
+          data-method="PUT"
+          aria-pressed="false"
+        >
+          Actualizaciones
+        </button>
+        <button
+          type="button"
+          class="historyMethodFilter historyMethodFilter--delete"
+          data-method="DELETE"
+          aria-pressed="false"
+        >
+          Eliminaciones
+        </button>
+      </div>
+
+      <p class="historyModal__count" data-history-count aria-live="polite">
+        0 registros
+      </p>
+    </div>
+
+    <div class="modalBody historyModal__body">
+      <div class="historyState" data-history-loading role="status" aria-live="polite">
+        <div class="spinner" aria-hidden="true"></div>
+        <p>Cargando historial...</p>
+      </div>
+
+      <div class="historyState historyState--error oculto" data-history-error role="alert">
+        <span class="historyState__icon" aria-hidden="true">!</span>
+        <h3>No pudimos cargar el historial</h3>
+        <p data-history-error-message>Revisá la conexión con el servidor e intentá nuevamente.</p>
+        <button type="button" class="button buttonSecondary" data-history-retry>
+          Reintentar
+        </button>
+      </div>
+
+      <div class="historyState oculto" data-history-empty role="status">
+        <span class="historyState__icon" aria-hidden="true">🕒</span>
+        <h3 data-history-empty-title>Todavía no hay registros</h3>
+        <p data-history-empty-description>
+          Los cambios que se realicen en este servicio aparecerán aquí automáticamente.
+        </p>
+      </div>
+
+      <ol class="historyList oculto" data-history-list aria-label={`Historial de ${title}`}></ol>
+
+      <div class="historyLoadMore oculto" data-history-more-wrapper>
+        <button type="button" class="button buttonGhost" data-history-more>
+          Cargar más registros
+        </button>
+      </div>
+    </div>
+
+    <footer class="modalFooter historyModal__footer">
+      <p class="modalFooterMessage">Registro de solo lectura</p>
+      <button type="button" class="button buttonGhost" data-history-close>
+        Cerrar
+      </button>
+    </footer>
+  </div>
+</service-history-modal>
+
+<script>
+  import { getServiceHistory } from '../../js/common/resources.js'
+  import {
+    computeHistoryDiff,
+    describeHistoryEntry,
+    filterHistoryEntries,
+    formatActorName,
+    formatHistoryDate,
+    getMethodMeta
+  } from '../../js/common/history.js'
+  import { lockBodyScroll } from '../../js/common/dom.js'
+
+  const PAGE_SIZE = 100
+
+  interface HistoryEntry {
+    id: number
+    user_id: number
+    username: string
+    user_name: string
+    user_last_name: string
+    service_id: number
+    service_name: string
+    service_titulo: string
+    method: string
+    before: Record<string, unknown> | null
+    after: Record<string, unknown> | null
+    created_at: string
+  }
+
+  interface HistoryPageResponse {
+    items: HistoryEntry[]
+    total: number
+    limit: number
+    offset: number
+    has_more: boolean
+  }
+
+  class ServiceHistoryModal extends HTMLElement {
+    private controller: AbortController | null = null
+    private unlockScroll: (() => void) | null = null
+    private lastTrigger: HTMLElement | null = null
+    private requestSequence = 0
+
+    private isOpen = false
+    private loading = false
+    private loadedOnce = false
+    private methodFilter = ''
+    private searchQuery = ''
+    private allEntries: HistoryEntry[] = []
+    private filteredEntries: HistoryEntry[] = []
+    private total = 0
+    private hasMore = false
+
+    private get serviceName(): string {
+      return this.dataset.historyService ?? ''
+    }
+
+    connectedCallback(): void {
+      if (this.controller) return
+      this.controller = new AbortController()
+      const { signal } = this.controller
+
+      document.addEventListener(
+        'click',
+        (event) => {
+          const target =
+            event.target instanceof Element
+              ? event.target.closest<HTMLElement>('[data-open-history]')
+              : null
+          if (!target) return
+          if (target.dataset.openHistory !== this.serviceName) return
+          event.preventDefault()
+          this.open(target)
+        },
+        { signal }
+      )
+
+      window.addEventListener(
+        'open-service-history',
+        (event) => {
+          const detail = (event as CustomEvent<{ service?: string }>).detail
+          if (detail?.service === this.serviceName) {
+            this.open(
+              document.activeElement instanceof HTMLElement
+                ? document.activeElement
+                : null
+            )
+          }
+        },
+        { signal }
+      )
+
+      this.querySelectorAll('[data-history-close]').forEach((element) => {
+        element.addEventListener('click', () => this.close(), { signal })
+      })
+
+      this.addEventListener(
+        'click',
+        (event) => {
+          if (event.target === this) {
+            this.close()
+          }
+        },
+        { signal }
+      )
+
+      document.addEventListener(
+        'keydown',
+        (event) => {
+          if (event.key === 'Escape' && this.isOpen) {
+            event.preventDefault()
+            this.close()
+          }
+        },
+        { signal }
+      )
+
+      this.querySelector('[data-history-refresh]')?.addEventListener(
+        'click',
+        () => void this.loadEntries({ append: false }),
+        { signal }
+      )
+
+      this.querySelector('[data-history-retry]')?.addEventListener(
+        'click',
+        () => void this.loadEntries({ append: false }),
+        { signal }
+      )
+
+      this.querySelector('[data-history-more]')?.addEventListener(
+        'click',
+        () => void this.loadEntries({ append: true }),
+        { signal }
+      )
+
+      this.querySelector<HTMLInputElement>('[data-history-search]')?.addEventListener(
+        'input',
+        (event) => {
+          const input = event.target as HTMLInputElement
+          this.searchQuery = input.value.trim()
+          this.applyFilters()
+        },
+        { signal }
+      )
+
+      this.querySelectorAll<HTMLButtonElement>(
+        '[data-history-methods] button[data-method]'
+      ).forEach((button) => {
+        button.addEventListener(
+          'click',
+          () => {
+            const nextMethod = button.dataset.method ?? ''
+            if (nextMethod === this.methodFilter) return
+            this.methodFilter = nextMethod
+            this.updateMethodButtons()
+            this.applyFilters()
+          },
+          { signal }
+        )
+      })
+    }
+
+    disconnectedCallback(): void {
+      this.releaseScroll()
+      this.controller?.abort()
+      this.controller = null
+    }
+
+    public open(trigger: HTMLElement | null = null): void {
+      if (!this.serviceName) return
+
+      this.lastTrigger = trigger
+      this.isOpen = true
+      this.classList.remove('oculto')
+      this.setAttribute('aria-hidden', 'false')
+
+      if (!this.unlockScroll) {
+        this.unlockScroll = lockBodyScroll()
+      }
+
+      window.requestAnimationFrame(() => {
+        this.querySelector<HTMLInputElement>('[data-history-search]')?.focus()
+      })
+
+      void this.loadEntries({ append: false })
+    }
+
+    public close(): void {
+      if (!this.isOpen) return
+
+      this.isOpen = false
+      this.classList.add('oculto')
+      this.setAttribute('aria-hidden', 'true')
+      this.releaseScroll()
+
+      this.lastTrigger?.focus()
+      this.lastTrigger = null
+    }
+
+    private releaseScroll(): void {
+      if (this.unlockScroll) {
+        this.unlockScroll()
+        this.unlockScroll = null
+      }
+    }
+
+    private updateMethodButtons(): void {
+      this.querySelectorAll<HTMLButtonElement>(
+        '[data-history-methods] button[data-method]'
+      ).forEach((button) => {
+        const active = (button.dataset.method ?? '') === this.methodFilter
+        button.classList.toggle('is-active', active)
+        button.setAttribute('aria-pressed', String(active))
+      })
+    }
+
+    private async loadEntries({ append }: { append: boolean }): Promise<void> {
+      if (!this.serviceName) return
+      if (append && (this.loading || !this.hasMore)) return
+
+      const seq = ++this.requestSequence
+      this.loading = true
+
+      const offset = append ? this.allEntries.length : 0
+      const refreshButton = this.querySelector<HTMLButtonElement>(
+        '[data-history-refresh]'
+      )
+      const loadMoreButton = this.querySelector<HTMLButtonElement>(
+        '[data-history-more]'
+      )
+
+      if (refreshButton) {
+        refreshButton.disabled = true
+        refreshButton.setAttribute('aria-busy', String(!append))
+      }
+      if (loadMoreButton && append) {
+        loadMoreButton.disabled = true
+        loadMoreButton.setAttribute('aria-busy', 'true')
+        loadMoreButton.textContent = 'Cargando...'
+      }
+
+      if (!append) {
+        this.loadedOnce = false
+        this.showOnlyState('loading')
+      }
+
+      try {
+        const page = (await getServiceHistory(this.serviceName, {
+          limit: PAGE_SIZE,
+          offset
+        })) as HistoryPageResponse
+
+        if (seq !== this.requestSequence || !this.isConnected) return
+
+        const incoming = Array.isArray(page?.items) ? page.items : []
+        this.allEntries = append ? [...this.allEntries, ...incoming] : incoming
+        this.total = Number(page?.total ?? this.allEntries.length)
+        this.hasMore = Boolean(page?.has_more)
+        this.loadedOnce = true
+
+        this.applyFilters()
+      } catch (error) {
+        if (seq !== this.requestSequence || !this.isConnected) return
+
+        const apiError = error as { status?: number; message?: string }
+        if (apiError?.status === 401) {
+          window.location.replace('/login/')
+          return
+        }
+
+        const errorMessage =
+          apiError?.message ||
+          'No se pudo obtener el historial del servidor.'
+
+        if (!append) {
+          const messageEl = this.querySelector('[data-history-error-message]')
+          if (messageEl) messageEl.textContent = errorMessage
+          this.showOnlyState('error')
+        }
+      } finally {
+        if (seq === this.requestSequence) {
+          this.loading = false
+          if (refreshButton) {
+            refreshButton.disabled = false
+            refreshButton.removeAttribute('aria-busy')
+          }
+          if (loadMoreButton) {
+            loadMoreButton.disabled = false
+            loadMoreButton.removeAttribute('aria-busy')
+            loadMoreButton.textContent = 'Cargar más registros'
+          }
+        }
+      }
+    }
+
+    private applyFilters(): void {
+      if (!this.loadedOnce) return
+
+      this.filteredEntries = filterHistoryEntries(this.allEntries, {
+        method: this.methodFilter,
+        search: this.searchQuery
+      }) as HistoryEntry[]
+
+      this.updateCount()
+
+      if (this.filteredEntries.length === 0) {
+        this.renderEmptyMessage()
+        this.showOnlyState('empty')
+      } else {
+        this.renderEntries()
+        this.showOnlyState('list')
+      }
+    }
+
+    private showOnlyState(state: 'loading' | 'error' | 'empty' | 'list'): void {
+      this.querySelector('[data-history-loading]')?.classList.toggle(
+        'oculto',
+        state !== 'loading'
+      )
+      this.querySelector('[data-history-error]')?.classList.toggle(
+        'oculto',
+        state !== 'error'
+      )
+      this.querySelector('[data-history-empty]')?.classList.toggle(
+        'oculto',
+        state !== 'empty'
+      )
+      this.querySelector('[data-history-list]')?.classList.toggle(
+        'oculto',
+        state !== 'list'
+      )
+      this.querySelector('[data-history-more-wrapper]')?.classList.toggle(
+        'oculto',
+        (state !== 'list' && state !== 'empty') || !this.hasMore
+      )
+    }
+
+    private updateCount(): void {
+      const countEl = this.querySelector('[data-history-count]')
+      if (!countEl) return
+
+      const hasFilters = Boolean(this.methodFilter || this.searchQuery)
+      const loaded = this.allEntries.length
+      const visible = this.filteredEntries.length
+
+      if (hasFilters) {
+        const suffix = this.hasMore ? ` (${this.total} en total)` : ''
+        countEl.textContent = `${visible} de ${loaded} registro${loaded === 1 ? '' : 's'}${suffix}`
+        return
+      }
+
+      if (this.hasMore) {
+        countEl.textContent = `${loaded} de ${this.total} registros`
+        return
+      }
+
+      countEl.textContent = `${this.total} registro${this.total === 1 ? '' : 's'}`
+    }
+
+    private renderEmptyMessage(): void {
+      const hasFilters = Boolean(this.methodFilter || this.searchQuery)
+      const titleEl = this.querySelector('[data-history-empty-title]')
+      const descEl = this.querySelector('[data-history-empty-description]')
+
+      if (titleEl) {
+        titleEl.textContent = hasFilters
+          ? 'No se encontraron registros'
+          : 'Todavía no hay registros'
+      }
+      if (descEl) {
+        descEl.textContent = hasFilters
+          ? this.hasMore
+            ? 'No hay coincidencias entre los registros cargados. Podés cambiar el filtro o cargar más registros.'
+            : 'Probá cambiar el filtro de acción o buscar con otros términos.'
+          : 'Los cambios que se realicen en este servicio aparecerán aquí automáticamente.'
+      }
+    }
+
+    private renderEntries(): void {
+      const list = this.querySelector('[data-history-list]')
+      if (!list) return
+
+      const fragment = document.createDocumentFragment()
+
+      this.filteredEntries.forEach((entry, index) => {
+        fragment.appendChild(this.createEntryCard(entry, index === 0))
+      })
+
+      list.replaceChildren(fragment)
+    }
+
+    private createEntryCard(
+      entry: HistoryEntry,
+      expandedByDefault: boolean
+    ): HTMLLIElement {
+      const item = document.createElement('li')
+      item.className = 'historyCard'
+
+      const methodMeta = getMethodMeta(entry.method)
+      const description = describeHistoryEntry(entry)
+      const diff = computeHistoryDiff(entry)
+
+      const details = document.createElement('details')
+      details.className = 'historyCard__details'
+      details.open = expandedByDefault
+
+      const summary = document.createElement('summary')
+      summary.className = 'historyCard__summary'
+
+      const topRow = document.createElement('div')
+      topRow.className = 'historyCard__top'
+
+      const badge = document.createElement('span')
+      badge.className = `historyBadge historyBadge--${methodMeta.tone}`
+      badge.textContent = methodMeta.label
+
+      const title = document.createElement('strong')
+      title.className = 'historyCard__title'
+      title.textContent = description.title
+
+      const changeSummary = document.createElement('span')
+      changeSummary.className = 'historyCard__changeSummary'
+      changeSummary.textContent = this.formatChangeSummary(diff)
+
+      topRow.append(badge, title, changeSummary)
+
+      const metaRow = document.createElement('div')
+      metaRow.className = 'historyCard__meta'
+
+      const actor = document.createElement('span')
+      actor.className = 'historyCard__actor'
+      actor.textContent = formatActorName(entry)
+
+      const dot = document.createElement('span')
+      dot.setAttribute('aria-hidden', 'true')
+      dot.textContent = '·'
+
+      const timestamp = document.createElement('time')
+      timestamp.dateTime = entry.created_at
+      timestamp.textContent = formatHistoryDate(entry.created_at)
+
+      metaRow.append(actor, dot, timestamp)
+
+      const summaryText = document.createElement('div')
+      summaryText.className = 'historyCard__summaryContent'
+      summaryText.append(topRow, metaRow)
+
+      const chevron = document.createElement('span')
+      chevron.className = 'historyCard__chevron'
+      chevron.setAttribute('aria-hidden', 'true')
+      chevron.textContent = '▾'
+
+      summary.append(summaryText, chevron)
+
+      const body = document.createElement('div')
+      body.className = 'historyCard__body'
+      body.appendChild(this.renderDiffContent(diff))
+
+      details.append(summary, body)
+      item.appendChild(details)
+
+      return item
+    }
+
+    private formatChangeSummary(diff: ReturnType<typeof computeHistoryDiff>): string {
+      if (diff.mode === 'create') return 'Nuevo registro'
+      if (diff.mode === 'delete') return 'Registro eliminado'
+      if (diff.mode === 'update') {
+        const count = diff.changed.length
+        if (count === 0) return 'Sin cambios en campos'
+        return `${count} campo${count === 1 ? '' : 's'} modificado${count === 1 ? '' : 's'}`
+      }
+      return 'Sin detalle'
+    }
+
+    private renderDiffContent(
+      diff: ReturnType<typeof computeHistoryDiff>
+    ): HTMLElement {
+      const container = document.createElement('div')
+      container.className = 'historyDiff'
+
+      if (diff.mode === 'empty') {
+        const empty = document.createElement('p')
+        empty.className = 'historyDiff__empty'
+        empty.textContent = 'No hay datos detallados para este registro.'
+        container.appendChild(empty)
+        return container
+      }
+
+      if (diff.mode === 'create' || diff.mode === 'delete') {
+        const list = document.createElement('dl')
+        list.className = `historySnapshot historySnapshot--${diff.mode}`
+
+        for (const row of diff.changed) {
+          const item = document.createElement('div')
+          item.className = 'historySnapshot__row'
+
+          const dt = document.createElement('dt')
+          dt.textContent = row.label
+
+          const dd = document.createElement('dd')
+          dd.textContent =
+            diff.mode === 'create' ? row.afterText ?? '—' : row.beforeText ?? '—'
+
+          item.append(dt, dd)
+          list.appendChild(item)
+        }
+
+        container.appendChild(list)
+        return container
+      }
+
+      if (diff.changed.length === 0) {
+        const note = document.createElement('p')
+        note.className = 'historyDiff__empty'
+        note.textContent =
+          'No se detectaron diferencias en los campos almacenados.'
+        container.appendChild(note)
+      } else {
+        const changesList = document.createElement('div')
+        changesList.className = 'historyDiff__list'
+
+        for (const row of diff.changed) {
+          changesList.appendChild(this.createDiffRow(row))
+        }
+
+        container.appendChild(changesList)
+      }
+
+      if (diff.unchanged.length > 0) {
+        const unchangedDetails = document.createElement('details')
+        unchangedDetails.className = 'historyUnchanged'
+
+        const unchangedSummary = document.createElement('summary')
+        unchangedSummary.textContent = `Ver ${diff.unchanged.length} campo${diff.unchanged.length === 1 ? '' : 's'} sin cambios`
+
+        const unchangedList = document.createElement('dl')
+        unchangedList.className = 'historySnapshot historySnapshot--unchanged'
+
+        for (const row of diff.unchanged) {
+          const item = document.createElement('div')
+          item.className = 'historySnapshot__row'
+
+          const dt = document.createElement('dt')
+          dt.textContent = row.label
+
+          const dd = document.createElement('dd')
+          dd.textContent = row.afterText ?? '—'
+
+          item.append(dt, dd)
+          unchangedList.appendChild(item)
+        }
+
+        unchangedDetails.append(unchangedSummary, unchangedList)
+        container.appendChild(unchangedDetails)
+      }
+
+      return container
+    }
+
+    private createDiffRow(
+      row: ReturnType<typeof computeHistoryDiff>['changed'][number]
+    ): HTMLElement {
+      const card = document.createElement('div')
+      card.className = 'historyDiffRow'
+
+      const label = document.createElement('div')
+      label.className = 'historyDiffRow__label'
+      label.textContent = row.label
+      card.appendChild(label)
+
+      if (Array.isArray(row.quoteChanges) && row.quoteChanges.length > 0) {
+        const quoteList = document.createElement('ul')
+        quoteList.className = 'historyQuoteChanges'
+
+        for (const change of row.quoteChanges) {
+          const li = document.createElement('li')
+
+          const name = document.createElement('span')
+          name.className = 'historyQuoteChanges__name'
+          name.textContent = `${change.label}: `
+
+          const beforeSpan = document.createElement('span')
+          beforeSpan.className = 'historyPill historyPill--before'
+          beforeSpan.textContent = change.before
+
+          const arrow = document.createElement('span')
+          arrow.className = 'historyQuoteChanges__arrow'
+          arrow.setAttribute('aria-hidden', 'true')
+          arrow.textContent = '→'
+
+          const afterSpan = document.createElement('span')
+          afterSpan.className = 'historyPill historyPill--after'
+          afterSpan.textContent = change.after
+
+          li.append(name, beforeSpan, arrow, afterSpan)
+          quoteList.appendChild(li)
+        }
+
+        card.appendChild(quoteList)
+        return card
+      }
+
+      const values = document.createElement('div')
+      values.className = 'historyDiffRow__values'
+
+      const beforeBox = document.createElement('div')
+      beforeBox.className = 'historyValueBox historyValueBox--before'
+      const beforeTag = document.createElement('span')
+      beforeTag.className = 'historyValueBox__tag'
+      beforeTag.textContent = 'Antes'
+      const beforeVal = document.createElement('div')
+      beforeVal.className = 'historyValueBox__text'
+      beforeVal.textContent = row.beforeText ?? '—'
+      beforeBox.append(beforeTag, beforeVal)
+
+      const afterBox = document.createElement('div')
+      afterBox.className = 'historyValueBox historyValueBox--after'
+      const afterTag = document.createElement('span')
+      afterTag.className = 'historyValueBox__tag'
+      afterTag.textContent = 'Después'
+      const afterVal = document.createElement('div')
+      afterVal.className = 'historyValueBox__text'
+      afterVal.textContent = row.afterText ?? '—'
+      afterBox.append(afterTag, afterVal)
+
+      values.append(beforeBox, afterBox)
+      card.appendChild(values)
+      return card
+    }
+  }
+
+  if (!customElements.get('service-history-modal')) {
+    customElements.define('service-history-modal', ServiceHistoryModal)
+  }
+</script>
+
+<style>
+  .historyModal__content {
+    max-height: min(92vh, 60rem);
+  }
+
+  .historyModal__headerActions {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    flex: 0 0 auto;
+  }
+
+  .historyModal__filters {
+    padding: 0.9rem clamp(1.15rem, 4vw, 2rem);
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 0.75rem;
+    background-color: var(--admin-surface-soft);
+    border-bottom: var(--admin-border);
+  }
+
+  .historyModal__search {
+    position: relative;
+    display: block;
+    flex: 1 1 14rem;
+    min-width: 0;
+  }
+
+  .historyModal__searchIcon {
+    position: absolute;
+    left: 0.85rem;
+    top: 50%;
+    transform: translateY(-50%);
+    color: var(--admin-text-muted);
+    pointer-events: none;
+  }
+
+  .historyModal__search input {
+    width: 100%;
+    min-height: 2.5rem;
+    padding: 0.5rem 0.9rem 0.5rem 2.35rem;
+    color: var(--admin-text);
+    background-color: var(--admin-surface);
+    border: var(--admin-border);
+    border-radius: var(--admin-radius-small);
+    font: inherit;
+    font-size: 0.9rem;
+  }
+
+  .historyModal__search input:focus {
+    outline: none;
+    border-color: var(--color-secondary);
+    box-shadow: var(--admin-focus);
+  }
+
+  .historyModal__methods {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 0.35rem;
+  }
+
+  .historyMethodFilter {
+    appearance: none;
+    padding: 0.42rem 0.7rem;
+    border: var(--admin-border);
+    border-radius: var(--admin-radius-pill);
+    background-color: var(--admin-surface);
+    color: var(--admin-text-muted);
+    font: inherit;
+    font-size: 0.78rem;
+    font-weight: 700;
+    letter-spacing: 0.02em;
+    cursor: pointer;
+    transition:
+      background-color var(--admin-transition),
+      border-color var(--admin-transition),
+      color var(--admin-transition);
+  }
+
+  .historyMethodFilter:hover {
+    color: var(--admin-text);
+    border-color: var(--color-secondary-light);
+  }
+
+  .historyMethodFilter.is-active {
+    color: var(--admin-text-on-color);
+    background-color: var(--color-secondary);
+    border-color: var(--color-secondary);
+  }
+
+  .historyMethodFilter--create.is-active {
+    background-color: var(--color-primary-hover);
+    border-color: var(--color-primary-hover);
+  }
+
+  .historyMethodFilter--replace.is-active {
+    background-color: #6d28d9;
+    border-color: #6d28d9;
+  }
+
+  .historyMethodFilter--delete.is-active {
+    background-color: var(--color-red);
+    border-color: var(--color-red);
+  }
+
+  .historyModal__count {
+    margin: 0;
+    margin-left: auto;
+    color: var(--admin-text-muted);
+    font-size: 0.84rem;
+    font-weight: 650;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+  }
+
+  .historyModal__body {
+    padding: 1.15rem clamp(1.15rem, 4vw, 2rem);
+    background-color: var(--admin-background);
+  }
+
+  .historyState {
+    padding: 2.5rem 1.25rem;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 0.65rem;
+    text-align: center;
+    color: var(--admin-text-muted);
+  }
+
+  .historyState h3 {
+    margin: 0;
+    color: var(--admin-text);
+    font-size: 1.05rem;
+  }
+
+  .historyState p {
+    margin: 0;
+    max-width: 30rem;
+    font-size: 0.92rem;
+    line-height: 1.5;
+  }
+
+  .historyState__icon {
+    width: 3rem;
+    height: 3rem;
+    display: grid;
+    place-items: center;
+    border-radius: 50%;
+    background-color: var(--admin-surface);
+    border: var(--admin-border);
+    font-size: 1.35rem;
+    font-weight: 800;
+  }
+
+  .historyState--error .historyState__icon {
+    color: var(--color-red);
+    background-color: var(--admin-danger-soft);
+    border-color: var(--admin-danger-border);
+  }
+
+  .historyList {
+    margin: 0;
+    padding: 0;
+    list-style: none;
+    display: flex;
+    flex-direction: column;
+    gap: 0.85rem;
+  }
+
+  .historyModal :global(.historyCard) {
+    background-color: var(--admin-surface);
+    border: var(--admin-border);
+    border-radius: var(--admin-radius);
+    box-shadow: var(--admin-shadow-small);
+    overflow: hidden;
+  }
+
+  .historyModal :global(.historyCard__summary) {
+    list-style: none;
+    padding: 0.95rem 1.1rem;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.9rem;
+    cursor: pointer;
+    user-select: none;
+    transition: background-color var(--admin-transition);
+  }
+
+  .historyModal :global(.historyCard__summary::-webkit-details-marker) {
+    display: none;
+  }
+
+  .historyModal :global(.historyCard__summary:hover) {
+    background-color: var(--admin-surface-hover);
+  }
+
+  .historyModal :global(.historyCard__summaryContent) {
+    min-width: 0;
+    flex: 1 1 auto;
+    display: flex;
+    flex-direction: column;
+    gap: 0.35rem;
+  }
+
+  .historyModal :global(.historyCard__top) {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 0.5rem 0.65rem;
+  }
+
+  .historyModal :global(.historyBadge) {
+    padding: 0.22rem 0.6rem;
+    border-radius: var(--admin-radius-pill);
+    font-size: 0.72rem;
+    font-weight: 800;
+    letter-spacing: 0.03em;
+    white-space: nowrap;
+  }
+
+  .historyModal :global(.historyBadge--create) {
+    color: #2f6814;
+    background-color: rgba(131, 192, 67, 0.2);
+  }
+
+  .historyModal :global(.historyBadge--update) {
+    color: var(--color-secondary-hover);
+    background-color: var(--admin-secondary-soft);
+  }
+
+  .historyModal :global(.historyBadge--replace) {
+    color: #5b21b6;
+    background-color: rgba(109, 40, 217, 0.12);
+  }
+
+  .historyModal :global(.historyBadge--delete) {
+    color: var(--color-red);
+    background-color: var(--admin-danger-soft);
+  }
+
+  .historyModal :global(.historyBadge--neutral) {
+    color: var(--admin-text);
+    background-color: var(--admin-surface-muted);
+  }
+
+  .historyModal :global(.historyCard__title) {
+    color: var(--admin-text);
+    font-size: 0.95rem;
+    line-height: 1.35;
+    overflow-wrap: anywhere;
+  }
+
+  .historyModal :global(.historyCard__changeSummary) {
+    margin-left: auto;
+    color: var(--admin-text-muted);
+    font-size: 0.8rem;
+    font-weight: 600;
+    white-space: nowrap;
+  }
+
+  .historyModal :global(.historyCard__meta) {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 0.45rem;
+    color: var(--admin-text-muted);
+    font-size: 0.82rem;
+  }
+
+  .historyModal :global(.historyCard__actor) {
+    font-weight: 650;
+    color: var(--admin-text);
+  }
+
+  .historyModal :global(.historyCard__chevron) {
+    color: var(--admin-text-muted);
+    font-size: 1rem;
+    transition: transform var(--admin-transition);
+    flex: 0 0 auto;
+  }
+
+  .historyModal :global(.historyCard__details[open] .historyCard__chevron) {
+    transform: rotate(180deg);
+  }
+
+  .historyModal :global(.historyCard__body) {
+    padding: 0.95rem 1.1rem 1.1rem;
+    border-top: var(--admin-border-soft);
+    background-color: var(--admin-surface-soft);
+  }
+
+  .historyModal :global(.historyDiff) {
+    display: flex;
+    flex-direction: column;
+    gap: 0.75rem;
+  }
+
+  .historyModal :global(.historyDiff__empty) {
+    margin: 0;
+    color: var(--admin-text-muted);
+    font-size: 0.88rem;
+  }
+
+  .historyModal :global(.historyDiff__list) {
+    display: flex;
+    flex-direction: column;
+    gap: 0.65rem;
+  }
+
+  .historyModal :global(.historyDiffRow) {
+    padding: 0.75rem 0.85rem;
+    background-color: var(--admin-surface);
+    border: var(--admin-border-soft);
+    border-radius: var(--admin-radius-small);
+    display: flex;
+    flex-direction: column;
+    gap: 0.5rem;
+  }
+
+  .historyModal :global(.historyDiffRow__label) {
+    font-size: 0.8rem;
+    font-weight: 800;
+    letter-spacing: 0.02em;
+    color: var(--admin-text-muted);
+    text-transform: uppercase;
+  }
+
+  .historyModal :global(.historyDiffRow__values) {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 0.65rem;
+  }
+
+  .historyModal :global(.historyValueBox) {
+    padding: 0.55rem 0.7rem;
+    border-radius: var(--admin-radius-xs);
+    display: flex;
+    flex-direction: column;
+    gap: 0.2rem;
+    min-width: 0;
+  }
+
+  .historyModal :global(.historyValueBox--before) {
+    background-color: var(--admin-danger-soft);
+    border: 1px solid var(--admin-danger-border);
+  }
+
+  .historyModal :global(.historyValueBox--after) {
+    background-color: var(--admin-primary-soft);
+    border: 1px solid rgba(131, 192, 67, 0.38);
+  }
+
+  .historyModal :global(.historyValueBox__tag) {
+    font-size: 0.7rem;
+    font-weight: 800;
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+    opacity: 0.8;
+  }
+
+  .historyModal :global(.historyValueBox--before .historyValueBox__tag) {
+    color: var(--color-red);
+  }
+
+  .historyModal :global(.historyValueBox--after .historyValueBox__tag) {
+    color: #2f6814;
+  }
+
+  .historyModal :global(.historyValueBox__text) {
+    font-size: 0.88rem;
+    line-height: 1.5;
+    color: var(--admin-text);
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+  }
+
+  .historyModal :global(.historyQuoteChanges) {
+    margin: 0;
+    padding: 0;
+    list-style: none;
+    display: flex;
+    flex-direction: column;
+    gap: 0.45rem;
+  }
+
+  .historyModal :global(.historyQuoteChanges li) {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 0.4rem;
+    font-size: 0.86rem;
+  }
+
+  .historyModal :global(.historyQuoteChanges__name) {
+    font-weight: 700;
+    color: var(--admin-text);
+  }
+
+  .historyModal :global(.historyQuoteChanges__arrow) {
+    color: var(--admin-text-muted);
+    font-weight: 700;
+  }
+
+  .historyModal :global(.historyPill) {
+    padding: 0.18rem 0.55rem;
+    border-radius: var(--admin-radius-pill);
+    font-size: 0.8rem;
+    font-weight: 700;
+  }
+
+  .historyModal :global(.historyPill--before) {
+    color: var(--color-red);
+    background-color: var(--admin-danger-soft);
+  }
+
+  .historyModal :global(.historyPill--after) {
+    color: #2f6814;
+    background-color: rgba(131, 192, 67, 0.2);
+  }
+
+  .historyModal :global(.historySnapshot) {
+    margin: 0;
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(13rem, 1fr));
+    gap: 0.55rem;
+  }
+
+  .historyModal :global(.historySnapshot__row) {
+    padding: 0.6rem 0.75rem;
+    border-radius: var(--admin-radius-xs);
+    background-color: var(--admin-surface);
+    border: var(--admin-border-soft);
+    display: flex;
+    flex-direction: column;
+    gap: 0.2rem;
+    min-width: 0;
+  }
+
+  .historyModal :global(.historySnapshot--create .historySnapshot__row) {
+    border-left: 3px solid var(--color-primary);
+  }
+
+  .historyModal :global(.historySnapshot--delete .historySnapshot__row) {
+    border-left: 3px solid var(--color-red);
+    background-color: rgba(211, 47, 47, 0.03);
+  }
+
+  .historyModal :global(.historySnapshot__row dt) {
+    font-size: 0.73rem;
+    font-weight: 800;
+    letter-spacing: 0.03em;
+    text-transform: uppercase;
+    color: var(--admin-text-muted);
+  }
+
+  .historyModal :global(.historySnapshot__row dd) {
+    margin: 0;
+    font-size: 0.88rem;
+    line-height: 1.45;
+    color: var(--admin-text);
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+  }
+
+  .historyModal :global(.historyUnchanged) {
+    margin-top: 0.25rem;
+  }
+
+  .historyModal :global(.historyUnchanged summary) {
+    font-size: 0.82rem;
+    font-weight: 700;
+    color: var(--color-secondary-hover);
+    cursor: pointer;
+    padding: 0.25rem 0;
+  }
+
+  .historyModal :global(.historyUnchanged .historySnapshot) {
+    margin-top: 0.55rem;
+  }
+
+  .historyLoadMore {
+    margin-top: 1rem;
+    display: flex;
+    justify-content: center;
+  }
+
+  @media (max-width: 640px) {
+    .historyModal__filters {
+      padding: 0.8rem 1rem;
+    }
+
+    .historyModal__count {
+      margin-left: 0;
+      width: 100%;
+    }
+
+    .historyModal :global(.historyDiffRow__values) {
+      grid-template-columns: minmax(0, 1fr);
+    }
+
+    .historyModal :global(.historyCard__changeSummary) {
+      margin-left: 0;
+      width: 100%;
+    }
+  }
+</style>

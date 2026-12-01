@@ -2,8 +2,14 @@ use crate::{
     AppState,
     auth::{auth_user::AuthUser, services::ADMIN_NOTICIAS},
     error::api_error::{ApiError, ApiResult},
-    models::noticia::{ChangeOrderNoticia, Noticia, UpdateNoticia},
-    repositories::noticia::{self, ChangeOrderError},
+    models::{
+        history::{HistoryMethod, OrderSnapshotItem, order_snapshot, to_json, to_json_with_flag},
+        noticia::{ChangeOrderNoticia, Noticia, UpdateNoticia},
+    },
+    repositories::{
+        self,
+        noticia::{self, ChangeOrderError},
+    },
     utils::{date_spanish::fecha_actual_espanol, image::convert_to_avif},
 };
 use axum::{
@@ -13,7 +19,7 @@ use axum::{
     response::IntoResponse,
 };
 use bytes::Bytes;
-use std::sync::Arc;
+use std::{collections::HashMap, sync::Arc};
 
 const MAX_IMAGES: usize = 10;
 
@@ -90,7 +96,7 @@ pub async fn create(
     State(state): State<Arc<AppState>>,
     multipart: Multipart,
 ) -> Result<impl IntoResponse, ApiError> {
-    admin.require(ADMIN_NOTICIAS)?;
+    let service_id = admin.require_service(ADMIN_NOTICIAS)?;
 
     let payload = parse_multipart(multipart).await?;
 
@@ -140,6 +146,16 @@ pub async fn create(
         )));
     }
 
+    repositories::history::record(
+        &state.db,
+        admin.id,
+        service_id,
+        HistoryMethod::Post,
+        None,
+        to_json(&noticia),
+    )
+    .await;
+
     Ok((StatusCode::CREATED, Json(noticia)))
 }
 
@@ -153,7 +169,7 @@ pub async fn update(
     Path(id): Path<i64>,
     multipart: Multipart,
 ) -> Result<Json<Noticia>, ApiError> {
-    admin.require(ADMIN_NOTICIAS)?;
+    let service_id = admin.require_service(ADMIN_NOTICIAS)?;
 
     validate_id(id)?;
 
@@ -218,6 +234,17 @@ pub async fn update(
     .await
     .map_err(ApiError::from)?
     .ok_or_else(|| ApiError::BadRequest(String::from("La noticia no existe.")))?;
+
+    repositories::history::record(
+        &state.db,
+        admin.id,
+        service_id,
+        HistoryMethod::Patch,
+        to_json(&current),
+        to_json_with_flag(&updated, "imagenes_actualizadas", has_new_images),
+    )
+    .await;
+
     Ok(Json(updated))
 }
 
@@ -230,7 +257,7 @@ pub async fn delete_by_id(
     State(state): State<Arc<AppState>>,
     Path(id): Path<i64>,
 ) -> Result<StatusCode, ApiError> {
-    admin.require(ADMIN_NOTICIAS)?;
+    let service_id = admin.require_service(ADMIN_NOTICIAS)?;
 
     validate_id(id)?;
 
@@ -248,6 +275,16 @@ pub async fn delete_by_id(
         eprintln!("Could not delete news images from R2: {error}");
     }
 
+    repositories::history::record(
+        &state.db,
+        admin.id,
+        service_id,
+        HistoryMethod::Delete,
+        to_json(&deleted),
+        None,
+    )
+    .await;
+
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -260,7 +297,29 @@ pub async fn change_order(
     State(state): State<Arc<AppState>>,
     Json(changes): Json<Vec<ChangeOrderNoticia>>,
 ) -> Result<StatusCode, ApiError> {
-    admin.require(ADMIN_NOTICIAS)?;
+    let service_id = admin.require_service(ADMIN_NOTICIAS)?;
+
+    let existing_news = noticia::get_all(&state.db).await.map_err(ApiError::from)?;
+    let new_orders: HashMap<i64, i64> = changes.iter().map(|item| (item.id, item.orden)).collect();
+    let before_items: Vec<OrderSnapshotItem> = existing_news
+        .iter()
+        .filter(|item| new_orders.contains_key(&item.id))
+        .map(|item| OrderSnapshotItem {
+            id: item.id,
+            label: item.titulo.clone(),
+            orden: item.orden,
+        })
+        .collect();
+    let after_items: Vec<OrderSnapshotItem> = existing_news
+        .iter()
+        .filter_map(|item| {
+            new_orders.get(&item.id).map(|&orden| OrderSnapshotItem {
+                id: item.id,
+                label: item.titulo.clone(),
+                orden,
+            })
+        })
+        .collect();
 
     noticia::change_order(&state.db, &changes)
         .await
@@ -273,6 +332,16 @@ pub async fn change_order(
 
             ChangeOrderError::Database(error) => ApiError::from(error),
         })?;
+
+    repositories::history::record(
+        &state.db,
+        admin.id,
+        service_id,
+        HistoryMethod::Patch,
+        Some(order_snapshot("orden_noticias", before_items)),
+        Some(order_snapshot("orden_noticias", after_items)),
+    )
+    .await;
 
     Ok(StatusCode::NO_CONTENT)
 }

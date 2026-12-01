@@ -2,9 +2,12 @@ use crate::{
     AppState,
     auth::{auth_user::AuthUser, services::ADMIN_METODO_PAGO_DONACION},
     error::api_error::{ApiError, ApiResult},
-    models::metodo_donacion::{
-        CreateInformacionDonacionRequest, CreateMetodoDonacionRequest, MetodoDonacionResponse,
-        PatchInformacionDonacionRequest, PatchMetodoDonacionRequest,
+    models::{
+        history::{HistoryMethod, to_json, to_json_with_flag},
+        metodo_donacion::{
+            CreateInformacionDonacionRequest, CreateMetodoDonacionRequest,
+            MetodoDonacionResponse, PatchInformacionDonacionRequest, PatchMetodoDonacionRequest,
+        },
     },
     repositories,
 };
@@ -71,7 +74,7 @@ pub async fn create_metodo_donacion(
     State(state): State<Arc<AppState>>,
     multipart: Multipart,
 ) -> ApiResult<(StatusCode, Json<MetodoDonacionResponse>)> {
-    admin.require(ADMIN_METODO_PAGO_DONACION)?;
+    let service_id = admin.require_service(ADMIN_METODO_PAGO_DONACION)?;
 
     let multipart = parse_multipart(multipart).await?;
 
@@ -146,6 +149,16 @@ pub async fn create_metodo_donacion(
         return Err(ApiError::InternalServerError);
     }
 
+    repositories::history::record(
+        &state.db,
+        admin.id,
+        service_id,
+        HistoryMethod::Post,
+        None,
+        to_json(&metodo),
+    )
+    .await;
+
     Ok((StatusCode::CREATED, Json(metodo)))
 }
 
@@ -159,13 +172,13 @@ pub async fn patch_metodo_donacion(
     Path(id): Path<i64>,
     multipart: Multipart,
 ) -> ApiResult<Json<MetodoDonacionResponse>> {
-    admin.require(ADMIN_METODO_PAGO_DONACION)?;
+    let service_id = admin.require_service(ADMIN_METODO_PAGO_DONACION)?;
 
     /*
      * Confirm that the method exists before processing an
      * optional icon replacement.
      */
-    repositories::metodo_donacion::get_by_id(&state.db, id)
+    let before_metodo = repositories::metodo_donacion::get_by_id(&state.db, id)
         .await?
         .ok_or(ApiError::NotFound)?;
 
@@ -209,6 +222,8 @@ pub async fn patch_metodo_donacion(
         return Err(ApiError::BadRequest("No se enviaron cambios.".into()));
     }
 
+    let icon_updated = icon.is_some();
+
     /*
      * This also updates updated_at for icon-only requests.
      */
@@ -240,6 +255,16 @@ pub async fn patch_metodo_donacion(
             })?;
     }
 
+    repositories::history::record(
+        &state.db,
+        admin.id,
+        service_id,
+        HistoryMethod::Patch,
+        to_json(&before_metodo),
+        to_json_with_flag(&metodo, "icono_actualizado", icon_updated),
+    )
+    .await;
+
     Ok(Json(metodo))
 }
 
@@ -252,7 +277,7 @@ pub async fn delete_metodo_donacion(
     State(state): State<Arc<AppState>>,
     Path(id): Path<i64>,
 ) -> ApiResult<Json<MetodoDonacionResponse>> {
-    admin.require(ADMIN_METODO_PAGO_DONACION)?;
+    let service_id = admin.require_service(ADMIN_METODO_PAGO_DONACION)?;
 
     let metodo = repositories::metodo_donacion::delete(&state.db, id).await?;
 
@@ -269,6 +294,16 @@ pub async fn delete_metodo_donacion(
             metodo.id, error,
         );
     }
+
+    repositories::history::record(
+        &state.db,
+        admin.id,
+        service_id,
+        HistoryMethod::Delete,
+        to_json(&metodo),
+        None,
+    )
+    .await;
 
     Ok(Json(metodo))
 }

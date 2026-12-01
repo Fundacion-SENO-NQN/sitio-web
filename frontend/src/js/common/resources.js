@@ -336,3 +336,65 @@ export function patchBingo(id, formData) {
 }
 
 export const deleteBingo = bingoApi.remove
+
+/* ==========================================================
+   HISTORY (AUDIT LOG)
+========================================================== */
+
+function buildHistoryQuery({
+  service = '',
+  method = '',
+  search = '',
+  userId = null,
+  limit = 30,
+  offset = 0
+} = {}) {
+  const params = new URLSearchParams()
+
+  if (service) params.set('service', String(service).trim())
+  if (method) params.set('method', String(method).trim().toUpperCase())
+  if (search && String(search).trim()) params.set('search', String(search).trim())
+  if (userId !== null && userId !== undefined && userId !== '') {
+    params.set('user_id', String(userId))
+  }
+  if (limit !== null && limit !== undefined) params.set('limit', String(limit))
+  if (offset) params.set('offset', String(offset))
+
+  const queryString = params.toString()
+  return queryString ? `?${queryString}` : ''
+}
+
+export const historyApi = {
+  list(filters = {}) {
+    return request(`/history${buildHistoryQuery(filters)}`, {
+      globalLoading: false,
+      cache: 'no-store'
+    })
+  },
+
+  listByService(serviceName, filters = {}) {
+    if (!serviceName || typeof serviceName !== 'string') {
+      throw new TypeError('Debe indicarse un nombre de servicio válido.')
+    }
+
+    const query = buildHistoryQuery({ ...filters, service: '' })
+    return request(
+      `/history/service/${encodeURIComponent(serviceName.trim())}${query}`,
+      {
+        globalLoading: false,
+        cache: 'no-store'
+      }
+    )
+  },
+
+  get(id) {
+    validateId(id)
+
+    return request(`/history/${id}`, {
+      globalLoading: false,
+      cache: 'no-store'
+    })
+  }
+}
+
+export const getServiceHistory = historyApi.listByService
