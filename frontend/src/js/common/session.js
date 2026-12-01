@@ -10,8 +10,49 @@ export const SESSION_KEYS = ['token', 'username', 'name', 'lastname', 'role', 'e
 export const ACTIVITY_KEY = 'session_last_active'
 export const THROTTLE_MS = 60 * 1000 // Throttle rolling cookie update to at most once per minute
 
+const ALL_SESSION_KEYS = [...SESSION_KEYS, ACTIVITY_KEY]
+
 let lastTouchTime = 0
 let authChannel = null
+let isClearingSession = false
+
+function getLocalStorageItem(key) {
+  try {
+    return typeof localStorage !== 'undefined' ? localStorage.getItem(key) : null
+  } catch {
+    return null
+  }
+}
+
+function hasStoredSessionData() {
+  for (const key of ALL_SESSION_KEYS) {
+    if (getCookie(key) !== null || getLocalStorageItem(key) !== null) {
+      return true
+    }
+  }
+  return false
+}
+
+function migrateLegacySessionFromLocalStorage() {
+  const localToken = getLocalStorageItem('token')
+  if (!localToken) return null
+
+  const activity = getLocalStorageItem(ACTIVITY_KEY) || String(Date.now())
+  setCookie(ACTIVITY_KEY, activity, { maxAge: SESSION_MAX_AGE_SECONDS })
+  try {
+    localStorage.setItem(ACTIVITY_KEY, activity)
+  } catch {}
+
+  for (const key of SESSION_KEYS) {
+    const val = getLocalStorageItem(key)
+    if (val !== null) {
+      setCookie(key, val, { maxAge: SESSION_MAX_AGE_SECONDS })
+    }
+  }
+
+  lastTouchTime = Date.now()
+  return localToken
+}
 
 try {
   if (typeof window !== 'undefined' && 'BroadcastChannel' in window) {
@@ -82,7 +123,7 @@ export function setCookie(name, value, {
  */
 export function deleteCookie(name, { path = '/' } = {}) {
   if (typeof document === 'undefined') return
-  let cookieStr = `${encodeURIComponent(name)}=; path=${path}; max-age=0; SameSite=Lax`
+  let cookieStr = `${encodeURIComponent(name)}=; path=${path}; max-age=0; expires=Thu, 01 Jan 1970 00:00:00 GMT; SameSite=Lax`
   if (typeof location !== 'undefined' && location.protocol === 'https:') {
     cookieStr += '; Secure'
   }
@@ -95,11 +136,7 @@ export function deleteCookie(name, { path = '/' } = {}) {
  * @returns {boolean}
  */
 export function isSessionExpired() {
-  const lastActiveStr =
-    getCookie(ACTIVITY_KEY) ||
-    (typeof localStorage !== 'undefined'
-      ? localStorage.getItem(ACTIVITY_KEY)
-      : null)
+  const lastActiveStr = getCookie(ACTIVITY_KEY) || getLocalStorageItem(ACTIVITY_KEY)
 
   if (lastActiveStr) {
     const lastActive = Number(lastActiveStr)
@@ -112,19 +149,8 @@ export function isSessionExpired() {
   }
 
   let token = getCookie('token')
-  if (!token && typeof localStorage !== 'undefined') {
-    const localToken = localStorage.getItem('token')
-    if (localToken) {
-      setSession({
-        token: localToken,
-        username: localStorage.getItem('username') ?? undefined,
-        name: localStorage.getItem('name') ?? undefined,
-        lastname: localStorage.getItem('lastname') ?? undefined,
-        role: localStorage.getItem('role') ?? undefined,
-        email: localStorage.getItem('email') ?? undefined
-      })
-      token = localToken
-    }
+  if (!token) {
+    token = migrateLegacySessionFromLocalStorage()
   }
 
   if (!token) return true
@@ -139,7 +165,7 @@ export function isSessionExpired() {
  */
 export function touchSession(force = false) {
   if (typeof document === 'undefined') return
-  const token = getCookie('token') || (typeof localStorage !== 'undefined' ? localStorage.getItem('token') : null)
+  const token = getCookie('token') || getLocalStorageItem('token')
   if (!token) return
 
   const now = Date.now()
@@ -148,7 +174,7 @@ export function touchSession(force = false) {
   }
 
   // If already expired, clear session and bail out
-  const lastActiveStr = getCookie(ACTIVITY_KEY) || (typeof localStorage !== 'undefined' ? localStorage.getItem(ACTIVITY_KEY) : null)
+  const lastActiveStr = getCookie(ACTIVITY_KEY) || getLocalStorageItem(ACTIVITY_KEY)
   if (lastActiveStr) {
     const lastActive = Number(lastActiveStr)
     if (!Number.isNaN(lastActive) && now - lastActive > SESSION_INACTIVITY_MS) {
@@ -167,7 +193,7 @@ export function touchSession(force = false) {
 
   // Refresh expiration on each active session cookie
   for (const key of SESSION_KEYS) {
-    const val = getCookie(key) || (typeof localStorage !== 'undefined' ? localStorage.getItem(key) : null)
+    const val = getCookie(key) || getLocalStorageItem(key)
     if (val !== null && val !== undefined) {
       setCookie(key, val, { maxAge: SESSION_MAX_AGE_SECONDS })
     }
@@ -182,11 +208,13 @@ export function touchSession(force = false) {
 export function getSessionToken() {
   if (typeof document === 'undefined') return null
   if (isSessionExpired()) {
-    clearSession()
+    if (hasStoredSessionData()) {
+      clearSession()
+    }
     return null
   }
   touchSession(false)
-  return getCookie('token') || (typeof localStorage !== 'undefined' ? localStorage.getItem('token') : null)
+  return getCookie('token') || getLocalStorageItem('token')
 }
 
 /**
@@ -205,11 +233,13 @@ export function hasSession() {
 export function getSessionItem(key) {
   if (typeof document === 'undefined') return null
   if (isSessionExpired()) {
-    clearSession()
+    if (hasStoredSessionData()) {
+      clearSession()
+    }
     return null
   }
   touchSession(false)
-  return getCookie(key) || (typeof localStorage !== 'undefined' ? localStorage.getItem(key) : null)
+  return getCookie(key) || getLocalStorageItem(key)
 }
 
 /**
@@ -276,18 +306,24 @@ export function setSession(data) {
  * Clears all session cookies and removes localStorage session keys.
  */
 export function clearSession() {
-  if (typeof document === 'undefined') return
-  for (const key of [...SESSION_KEYS, ACTIVITY_KEY]) {
-    deleteCookie(key)
-    try {
-      localStorage.removeItem(key)
-    } catch {}
-  }
-  window.dispatchEvent(new Event('session-cleared'))
-  window.dispatchEvent(new Event('profile-updated'))
+  if (typeof document === 'undefined' || isClearingSession) return
+  isClearingSession = true
   try {
-    authChannel?.postMessage({ type: 'SESSION_CLEARED' })
-  } catch {}
+    for (const key of ALL_SESSION_KEYS) {
+      deleteCookie(key)
+      try {
+        localStorage.removeItem(key)
+      } catch {}
+    }
+    lastTouchTime = 0
+    window.dispatchEvent(new Event('session-cleared'))
+    window.dispatchEvent(new Event('profile-updated'))
+    try {
+      authChannel?.postMessage({ type: 'SESSION_CLEARED' })
+    } catch {}
+  } finally {
+    isClearingSession = false
+  }
 }
 
 /**
@@ -300,7 +336,7 @@ export function initSessionActivityListener() {
   activityListenerAttached = true
 
   const onActivity = () => {
-    if (getCookie('token') || (typeof localStorage !== 'undefined' && localStorage.getItem('token'))) {
+    if (getCookie('token') || getLocalStorageItem('token')) {
       touchSession(false)
     }
   }
@@ -313,11 +349,13 @@ export function initSessionActivityListener() {
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState === 'visible') {
       if (isSessionExpired()) {
-        clearSession()
+        if (hasStoredSessionData()) {
+          clearSession()
+        }
         if (window.location.pathname.startsWith('/plataforma')) {
           window.location.replace('/login/')
         }
-      } else if (getCookie('token') || (typeof localStorage !== 'undefined' && localStorage.getItem('token'))) {
+      } else if (getCookie('token') || getLocalStorageItem('token')) {
         touchSession(true)
       }
     }
