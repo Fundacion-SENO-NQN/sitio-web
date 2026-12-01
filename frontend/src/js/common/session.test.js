@@ -101,6 +101,26 @@ describe('session module', () => {
       expect(getCookie('username')).toBe('legacyuser')
       expect(hasSession()).toBe(true)
     })
+
+    it('does not dispatch update events during legacy migration', () => {
+      localStorage.setItem('token', 'legacy-jwt-789')
+      localStorage.setItem('name', 'Legacy')
+
+      const onSessionUpdated = vi.fn()
+      const onProfileUpdated = vi.fn()
+      window.addEventListener('session-updated', onSessionUpdated)
+      window.addEventListener('profile-updated', onProfileUpdated)
+
+      try {
+        expect(getSessionItem('name')).toBe('Legacy')
+      } finally {
+        window.removeEventListener('session-updated', onSessionUpdated)
+        window.removeEventListener('profile-updated', onProfileUpdated)
+      }
+
+      expect(onSessionUpdated).not.toHaveBeenCalled()
+      expect(onProfileUpdated).not.toHaveBeenCalled()
+    })
   })
 
   describe('clearSession', () => {
@@ -118,6 +138,85 @@ describe('session module', () => {
       expect(getCookie('token')).toBeNull()
       expect(localStorage.getItem('token')).toBeNull()
       expect(localStorage.getItem('username')).toBeNull()
+    })
+
+    it('does not recurse when profile-updated or session-cleared listeners read session items', () => {
+      setSession({
+        token: 'active-token',
+        username: 'juanperez',
+        name: 'Juan',
+        last_name: 'Pérez',
+        role_name: 'admin'
+      })
+
+      let profileUpdatedCalls = 0
+      let sessionClearedCalls = 0
+
+      const onProfileUpdated = () => {
+        profileUpdatedCalls += 1
+        expect(getSessionItem('name')).toBeNull()
+        expect(getSessionItem('lastname')).toBeNull()
+        expect(getSessionItem('username')).toBeNull()
+        expect(getSessionItem('role')).toBeNull()
+      }
+
+      const onSessionCleared = () => {
+        sessionClearedCalls += 1
+        expect(getSessionToken()).toBeNull()
+      }
+
+      window.addEventListener('profile-updated', onProfileUpdated)
+      window.addEventListener('session-cleared', onSessionCleared)
+
+      try {
+        clearSession()
+      } finally {
+        window.removeEventListener('profile-updated', onProfileUpdated)
+        window.removeEventListener('session-cleared', onSessionCleared)
+      }
+
+      expect(profileUpdatedCalls).toBe(1)
+      expect(sessionClearedCalls).toBe(1)
+      expect(hasSession()).toBe(false)
+    })
+
+    it('guards against re-entrant clearSession calls inside listeners', () => {
+      setSession({ token: 'reentrant-token' })
+
+      let calls = 0
+      const onSessionCleared = () => {
+        calls += 1
+        clearSession()
+      }
+
+      window.addEventListener('session-cleared', onSessionCleared)
+      try {
+        clearSession()
+      } finally {
+        window.removeEventListener('session-cleared', onSessionCleared)
+      }
+
+      expect(calls).toBe(1)
+    })
+
+    it('does not dispatch clear events when reading session while already logged out', () => {
+      const onCleared = vi.fn()
+      const onProfileUpdated = vi.fn()
+
+      window.addEventListener('session-cleared', onCleared)
+      window.addEventListener('profile-updated', onProfileUpdated)
+
+      try {
+        expect(hasSession()).toBe(false)
+        expect(getSessionToken()).toBeNull()
+        expect(getSessionItem('name')).toBeNull()
+      } finally {
+        window.removeEventListener('session-cleared', onCleared)
+        window.removeEventListener('profile-updated', onProfileUpdated)
+      }
+
+      expect(onCleared).not.toHaveBeenCalled()
+      expect(onProfileUpdated).not.toHaveBeenCalled()
     })
   })
 
@@ -145,6 +244,36 @@ describe('session module', () => {
       // getSessionToken should clear and return null
       expect(getSessionToken()).toBeNull()
       expect(getCookie('token')).toBeNull()
+    })
+
+    it('clears expired session once without recursing when profile-updated reads session items', () => {
+      const now = 1700000000000
+      vi.spyOn(Date, 'now').mockReturnValue(now)
+      setSession({
+        token: 'expiring-token',
+        username: 'juanperez',
+        name: 'Juan'
+      })
+
+      vi.spyOn(Date, 'now').mockReturnValue(now + SESSION_INACTIVITY_MS + 1000)
+
+      let profileUpdatedCalls = 0
+      const onProfileUpdated = () => {
+        profileUpdatedCalls += 1
+        expect(getSessionItem('name')).toBeNull()
+        expect(getSessionItem('username')).toBeNull()
+      }
+
+      window.addEventListener('profile-updated', onProfileUpdated)
+      try {
+        expect(getSessionItem('name')).toBeNull()
+      } finally {
+        window.removeEventListener('profile-updated', onProfileUpdated)
+      }
+
+      expect(profileUpdatedCalls).toBe(1)
+      expect(getCookie('token')).toBeNull()
+      expect(localStorage.getItem('token')).toBeNull()
     })
   })
 

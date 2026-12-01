@@ -108,6 +108,7 @@ import SvgFlechaSimple from '../../assets/icon-common/icon-flecha-simple.svg'
       this.querySelector('[data-profile-logout]')?.addEventListener(
         'click',
         () => {
+          this.setOpen(false)
           clearSession()
           window.location.replace('/login/')
         },
@@ -133,16 +134,14 @@ import SvgFlechaSimple from '../../assets/icon-common/icon-flecha-simple.svg'
     }
 
     private refreshIdentity = () => {
-      const first = (getSessionItem('name') ?? localStorage.getItem('name'))?.trim() ?? ''
-      const last = (getSessionItem('lastname') ?? localStorage.getItem('lastname'))?.trim() ?? ''
+      const first = getSessionItem('name')?.trim() ?? ''
+      const last = getSessionItem('lastname')?.trim() ?? ''
       this.querySelector('[data-profile-name]')!.textContent =
         `${first} ${last}`.trim() ||
         getSessionItem('username') ||
-        localStorage.getItem('username') ||
         'Mi cuenta'
       this.querySelector('[data-profile-role]')!.textContent =
-        getSessionItem('role') ||
-        localStorage.getItem('role') || ''
+        getSessionItem('role') || ''
     }
   }
   if (!customElements.get('profile-menu'))

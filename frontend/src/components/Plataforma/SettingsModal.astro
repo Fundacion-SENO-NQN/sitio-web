@@ -250,6 +250,7 @@ import SvgLogout from '../../assets/icon-common/icon-log-out.svg'
   class SettingsModal extends HTMLElement {
     private controller: AbortController | null = null
     private busy = false
+    private finishedReauth = false
 
     private get details() {
       return this.querySelector<HTMLFormElement>('#settings-profile-form')!
@@ -326,6 +327,7 @@ import SvgLogout from '../../assets/icon-common/icon-log-out.svg'
       window.addEventListener(
         'storage',
         (event) => {
+          if (this.finishedReauth) return
           if (
             (!event.key || event.key === 'token') &&
             !getSessionToken()
@@ -338,6 +340,7 @@ import SvgLogout from '../../assets/icon-common/icon-log-out.svg'
       window.addEventListener(
         'session-cleared',
         () => {
+          if (this.finishedReauth) return
           window.location.replace('/login/')
         },
         { signal }
@@ -354,6 +357,7 @@ import SvgLogout from '../../assets/icon-common/icon-log-out.svg'
     }
 
     public open() {
+      this.finishedReauth = false
       if (!getSessionToken()) {
         window.location.replace('/login/')
         return
@@ -365,6 +369,10 @@ import SvgLogout from '../../assets/icon-common/icon-log-out.svg'
     }
 
     public close() {
+      if (this.finishedReauth) {
+        window.location.replace('/login/')
+        return
+      }
       this.hidden = true
       this.setAttribute('aria-hidden', 'true')
       this.classList.add('hidden')
@@ -448,6 +456,7 @@ import SvgLogout from '../../assets/icon-common/icon-log-out.svg'
     }
 
     private finish(message: string) {
+      this.finishedReauth = true
       clearSession()
       this.details.reset()
       this.passwordForm.reset()
