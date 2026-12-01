@@ -2,6 +2,8 @@ use crate::{
     AppState,
     auth::{auth_user::AuthUser, services::UPLOAD_IMG_DONATION},
     error::api_error::{ApiError, ApiResult},
+    models::history::HistoryMethod,
+    repositories,
 };
 use axum::{
     Json,
@@ -11,9 +13,34 @@ use axum::{
 };
 use chrono::{DateTime, Utc};
 use serde::Serialize;
-use sqlx::Row;
+use serde_json::{Value, json};
+use sqlx::{PgPool, Row};
 use std::sync::Arc;
 use uuid::Uuid;
+
+async fn fetch_instagram_connection_snapshot(db: &PgPool) -> Option<Value> {
+    let row = sqlx::query(
+        "SELECT platform, external_user_id, username, expires_at
+         FROM social_connections
+         WHERE platform = 'instagram'",
+    )
+    .fetch_optional(db)
+    .await
+    .ok()??;
+
+    let platform: String = row.get("platform");
+    let external_user_id: String = row.get("external_user_id");
+    let username: Option<String> = row.get("username");
+    let expires_at: Option<DateTime<Utc>> = row.get("expires_at");
+
+    Some(json!({
+        "_recurso": "conexion_instagram",
+        "platform": platform,
+        "external_user_id": external_user_id,
+        "username": username,
+        "expires_at": expires_at,
+    }))
+}
 
 #[derive(Serialize)]
 pub struct Status {
@@ -174,6 +201,8 @@ pub async fn callback(
         }
     };
 
+    let before_connection = fetch_instagram_connection_snapshot(&state.db).await;
+
     let saved = sqlx::query(
         "INSERT INTO social_connections (
             platform,
@@ -191,8 +220,8 @@ pub async fn callback(
             expires_at = EXCLUDED.expires_at,
             updated_at = now()",
     )
-    .bind(id)
-    .bind(username)
+    .bind(&id)
+    .bind(&username)
     .bind(encrypted)
     .bind(expires)
     .execute(&state.db)
@@ -203,6 +232,24 @@ pub async fn callback(
         return failure();
     }
 
+    let after_connection = json!({
+        "_recurso": "conexion_instagram",
+        "platform": "instagram",
+        "external_user_id": id,
+        "username": username,
+        "expires_at": expires,
+    });
+
+    repositories::history::record_by_service_name(
+        &state.db,
+        user_id,
+        UPLOAD_IMG_DONATION,
+        HistoryMethod::Post,
+        before_connection,
+        Some(after_connection),
+    )
+    .await;
+
     eprintln!("Instagram OAuth callback completed successfully");
 
     Redirect::to(&state.instagram.return_uri("connected"))
@@ -212,9 +259,24 @@ pub async fn disconnect(
     AuthUser(user): AuthUser,
     State(state): State<Arc<AppState>>,
 ) -> ApiResult<StatusCode> {
-    user.require(UPLOAD_IMG_DONATION)?;
-    sqlx::query("DELETE FROM social_connections WHERE platform='instagram'")
+    let service_id = user.require_service(UPLOAD_IMG_DONATION)?;
+    let before_connection = fetch_instagram_connection_snapshot(&state.db).await;
+
+    let deleted = sqlx::query("DELETE FROM social_connections WHERE platform='instagram'")
         .execute(&state.db)
         .await?;
+
+    if deleted.rows_affected() > 0 || before_connection.is_some() {
+        repositories::history::record(
+            &state.db,
+            user.id,
+            service_id,
+            HistoryMethod::Delete,
+            before_connection,
+            None,
+        )
+        .await;
+    }
+
     Ok(StatusCode::NO_CONTENT)
 }

@@ -29,6 +29,9 @@ package-lock.json
 package.json
 supabase/
 
+backups/
+backup.cmd
+
 backend/Cargo.lock
 backend/target/
 backend/idk.http

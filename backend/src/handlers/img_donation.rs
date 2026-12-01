@@ -10,9 +10,11 @@ use crate::{
     auth::auth_user::AuthUser,
     auth::services::UPLOAD_IMG_DONATION,
     error::api_error::{ApiError, ApiResult},
+    models::history::HistoryMethod,
     repositories,
     utils::image::convert_to_avif,
 };
+use serde_json::{Value, json};
 
 const MAX_DONATION_IMAGE_SIZE: usize = 12 * 1024 * 1024;
 
@@ -21,7 +23,7 @@ pub async fn upload_donation_image(
     State(state): State<Arc<AppState>>,
     mut multipart: Multipart,
 ) -> ApiResult<StatusCode> {
-    user.require(UPLOAD_IMG_DONATION)?;
+    let service_id = user.require_service(UPLOAD_IMG_DONATION)?;
 
     let image = extract_donation_image(&mut multipart).await?;
 
@@ -71,6 +73,25 @@ pub async fn upload_donation_image(
      * R2 upload succeeds.
      */
     transaction.commit().await?;
+
+    repositories::history::record(
+        &state.db,
+        user.id,
+        service_id,
+        HistoryMethod::Put,
+        Some(json!({
+            "_recurso": "imagen_donacion",
+            "slot": slot,
+            "next_index": slot,
+        })),
+        Some(json!({
+            "_recurso": "imagen_donacion",
+            "slot": slot,
+            "image_key": image_key,
+            "next_index": (slot + 1) % 10,
+        })),
+    )
+    .await;
 
     /*
      * This operation only changes R2, so PostgreSQL content
@@ -154,7 +175,7 @@ pub async fn upload_donation_batch(
     use crate::utils::image::convert_to_instagram_jpeg;
     use uuid::Uuid;
 
-    user.require(UPLOAD_IMG_DONATION)?;
+    let service_id = user.require_service(UPLOAD_IMG_DONATION)?;
     let mut files: Vec<Vec<u8>> = Vec::new();
     let mut title = String::new();
     let mut description = String::new();
@@ -252,6 +273,7 @@ pub async fn upload_donation_batch(
         ));
     }
     let mut count = 0;
+    let mut uploaded_slots: Vec<i32> = Vec::new();
     let mut temporary = Vec::<String>::new();
     let mut urls = Vec::new();
     for (index, (avif, jpeg)) in converted.into_iter().enumerate() {
@@ -259,15 +281,33 @@ pub async fn upload_donation_batch(
             let key = format!("instagram-temp/{request_id}/{index}.jpg");
             if let Err(error) = state.r2.upload_jpeg(&key, jpeg).await {
                 eprintln!("R2 Instagram JPEG failed: {error}");
-                return Ok(axum::Json(
-                    batch_failure(
-                        &state,
-                        request_id,
-                        count,
-                        "No se pudo guardar la imagen para Instagram",
+                let result = batch_failure(
+                    &state,
+                    request_id,
+                    count,
+                    "No se pudo guardar la imagen para Instagram",
+                )
+                .await;
+                if count > 0 {
+                    repositories::history::record(
+                        &state.db,
+                        user.id,
+                        service_id,
+                        HistoryMethod::Post,
+                        None,
+                        Some(batch_history_snapshot(
+                            request_id,
+                            &uploaded_slots,
+                            publish,
+                            &title,
+                            &description,
+                            comments,
+                            &result,
+                        )),
                     )
-                    .await,
-                ));
+                    .await;
+                }
+                return Ok(axum::Json(result));
             }
             urls.push(state.instagram.image_url(&key));
             temporary.push(key);
@@ -277,23 +317,42 @@ pub async fn upload_donation_batch(
         let key = repositories::img_donation::donation_image_key(slot);
         if let Err(error) = state.r2.upload_avif(&key, avif).await {
             eprintln!("R2 donation image failed: {error}");
-            return Ok(axum::Json(
-                batch_failure(
-                    &state,
-                    request_id,
-                    count,
-                    "No se pudo guardar una imagen en la web",
+            let result = batch_failure(
+                &state,
+                request_id,
+                count,
+                "No se pudo guardar una imagen en la web",
+            )
+            .await;
+            if count > 0 {
+                repositories::history::record(
+                    &state.db,
+                    user.id,
+                    service_id,
+                    HistoryMethod::Post,
+                    None,
+                    Some(batch_history_snapshot(
+                        request_id,
+                        &uploaded_slots,
+                        publish,
+                        &title,
+                        &description,
+                        comments,
+                        &result,
+                    )),
                 )
-                .await,
-            ));
+                .await;
+            }
+            return Ok(axum::Json(result));
         }
         transaction.commit().await?;
+        uploaded_slots.push(slot);
         count += 1;
     }
     if let Err(error) = state.frontend_rebuild.mark_pending().await {
         eprintln!("Frontend rebuild could not be scheduled: {error}");
     }
-    if let Some(connection) = connection {
+    let result = if let Some(connection) = connection {
         let caption = [title.trim(), description.trim()]
             .into_iter()
             .filter(|s| !s.is_empty())
@@ -317,34 +376,84 @@ pub async fn upload_donation_batch(
                 if deleted {
                     let _ = sqlx::query("UPDATE instagram_publications SET temp_cleaned_at=now() WHERE request_id=$1").bind(request_id).execute(&state.db).await;
                 }
-                Ok(axum::Json(BatchResult {
-                    website_uploaded: count, instagram_status: "published", instagram_media_id: Some(outcome.id),
-                    message: outcome.comments_warning.then(|| "Se publicó, pero no se pudieron desactivar los comentarios. Revisá la publicación en Instagram.".into())
-                }))
+                BatchResult {
+                    website_uploaded: count,
+                    instagram_status: "published",
+                    instagram_media_id: Some(outcome.id),
+                    message: outcome.comments_warning.then(|| {
+                        "Se publicó, pero no se pudieron desactivar los comentarios. Revisá la publicación en Instagram.".into()
+                    }),
+                }
             }
             Err(error) => {
                 eprintln!("Instagram publication {request_id} failed or uncertain: {error}");
                 let message = "La web se actualizó, pero no se confirmó la publicación en Instagram. Revisá la cuenta antes de volver a publicar.";
                 let _ = sqlx::query("UPDATE instagram_publications SET status='unknown', website_count=$2, message=$3, updated_at=now() WHERE request_id=$1")
                     .bind(request_id).bind(count as i32).bind(message).execute(&state.db).await;
-                Ok(axum::Json(BatchResult {
+                BatchResult {
                     website_uploaded: count,
                     instagram_status: "unknown",
                     instagram_media_id: None,
                     message: Some(message.into()),
-                }))
+                }
             }
         }
     } else {
         let _ = sqlx::query("UPDATE instagram_publications SET status='published', website_count=$2, updated_at=now() WHERE request_id=$1")
             .bind(request_id).bind(count as i32).execute(&state.db).await;
-        Ok(axum::Json(BatchResult {
+        BatchResult {
             website_uploaded: count,
             instagram_status: "skipped",
             instagram_media_id: None,
             message: None,
-        }))
-    }
+        }
+    };
+
+    repositories::history::record(
+        &state.db,
+        user.id,
+        service_id,
+        HistoryMethod::Post,
+        None,
+        Some(batch_history_snapshot(
+            request_id,
+            &uploaded_slots,
+            publish,
+            &title,
+            &description,
+            comments,
+            &result,
+        )),
+    )
+    .await;
+
+    Ok(axum::Json(result))
+}
+
+fn batch_history_snapshot(
+    request_id: uuid::Uuid,
+    slots: &[i32],
+    publish_instagram: bool,
+    title: &str,
+    description: &str,
+    instagram_comments_enabled: bool,
+    result: &BatchResult,
+) -> Value {
+    let trimmed_title = title.trim();
+    let trimmed_description = description.trim();
+
+    json!({
+        "_recurso": "lote_imagenes_donacion",
+        "request_id": request_id.to_string(),
+        "website_uploaded": result.website_uploaded,
+        "slots": slots,
+        "publish_instagram": publish_instagram,
+        "instagram_status": result.instagram_status,
+        "instagram_media_id": result.instagram_media_id,
+        "instagram_comments_enabled": publish_instagram.then_some(instagram_comments_enabled),
+        "title": (!trimmed_title.is_empty()).then_some(trimmed_title),
+        "description": (!trimmed_description.is_empty()).then_some(trimmed_description),
+    })
 }
 
 async fn batch_failure(

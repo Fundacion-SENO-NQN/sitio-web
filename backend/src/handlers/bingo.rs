@@ -2,7 +2,10 @@ use crate::{
     AppState,
     auth::{auth_user::AuthUser, services::ADMIN_BINGOS},
     error::api_error::{ApiError, ApiResult},
-    models::bingo::{Bingo, CreateBingo, UpdateBingo},
+    models::{
+        bingo::{Bingo, CreateBingo, UpdateBingo},
+        history::{HistoryMethod, to_json},
+    },
     repositories,
 };
 use axum::{
@@ -51,7 +54,7 @@ pub async fn create_bingo(
     State(state): State<Arc<AppState>>,
     mut multipart: Multipart,
 ) -> ApiResult<(StatusCode, Json<Bingo>)> {
-    user.require(ADMIN_BINGOS)?;
+    let service_id = user.require_service(ADMIN_BINGOS)?;
 
     let mut name = String::new();
     let mut last_name = String::new();
@@ -177,6 +180,16 @@ pub async fn create_bingo(
     )
     .await?;
 
+    repositories::history::record(
+        &state.db,
+        user.id,
+        service_id,
+        HistoryMethod::Post,
+        None,
+        to_json(&bingo),
+    )
+    .await;
+
     Ok((StatusCode::CREATED, Json(bingo)))
 }
 
@@ -190,7 +203,7 @@ pub async fn patch_bingo(
     Path(id): Path<i64>,
     mut multipart: Multipart,
 ) -> ApiResult<Json<Bingo>> {
-    user.require(ADMIN_BINGOS)?;
+    let service_id = user.require_service(ADMIN_BINGOS)?;
 
     let mut name: Option<String> = None;
     let mut last_name: Option<String> = None;
@@ -323,7 +336,21 @@ pub async fn patch_bingo(
         cancelled,
     };
 
+    let before_bingo = repositories::bingo::get_by_id(&state.db, id)
+        .await?
+        .ok_or(ApiError::NotFound)?;
+
     let bingo = repositories::bingo::update(&state.db, id, update).await?;
+
+    repositories::history::record(
+        &state.db,
+        user.id,
+        service_id,
+        HistoryMethod::Patch,
+        to_json(&before_bingo),
+        to_json(&bingo),
+    )
+    .await;
 
     Ok(Json(bingo))
 }
@@ -337,9 +364,19 @@ pub async fn delete_bingo(
     State(state): State<Arc<AppState>>,
     Path(id): Path<i64>,
 ) -> ApiResult<Json<Bingo>> {
-    user.require(ADMIN_BINGOS)?;
+    let service_id = user.require_service(ADMIN_BINGOS)?;
 
     let bingo = repositories::bingo::delete(&state.db, id).await?;
+
+    repositories::history::record(
+        &state.db,
+        user.id,
+        service_id,
+        HistoryMethod::Delete,
+        to_json(&bingo),
+        None,
+    )
+    .await;
 
     Ok(Json(bingo))
 }

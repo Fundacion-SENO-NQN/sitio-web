@@ -2,7 +2,10 @@ use crate::{
     AppState,
     auth::{auth_user::AuthUser, services::ADMIN_EVENTOS},
     error::api_error::{ApiError, ApiResult},
-    models::evento::{ChangeOrderEvento, Evento, UpdateEvento, UrlEventoInput, UrlEventoPatch},
+    models::{
+        evento::{ChangeOrderEvento, Evento, UpdateEvento, UrlEventoInput, UrlEventoPatch},
+        history::{HistoryMethod, OrderSnapshotItem, order_snapshot, to_json, to_json_with_flag},
+    },
     repositories, utils,
 };
 
@@ -12,7 +15,10 @@ use axum::{
     http::StatusCode,
 };
 
-use std::{collections::HashSet, sync::Arc};
+use std::{
+    collections::{HashMap, HashSet},
+    sync::Arc,
+};
 
 const MAX_EVENT_IMAGES: usize = 10;
 const MAX_IMAGE_BYTES: usize = 12 * 1024 * 1024;
@@ -50,7 +56,7 @@ pub async fn create_evento(
     State(state): State<Arc<AppState>>,
     mut multipart: Multipart,
 ) -> ApiResult<(StatusCode, Json<Evento>)> {
-    user.require(ADMIN_EVENTOS)?;
+    let service_id = user.require_service(ADMIN_EVENTOS)?;
     let mut titulo = String::new();
     let mut descripcion = String::new();
 
@@ -178,6 +184,17 @@ pub async fn create_evento(
 
         uploaded_images += 1;
     }
+
+    repositories::history::record(
+        &state.db,
+        user.id,
+        service_id,
+        HistoryMethod::Post,
+        None,
+        to_json(&evento),
+    )
+    .await;
+
     Ok((StatusCode::CREATED, Json(evento)))
 }
 
@@ -191,7 +208,7 @@ pub async fn patch_evento(
     Path(id): Path<i64>,
     mut multipart: Multipart,
 ) -> ApiResult<Json<Evento>> {
-    user.require(ADMIN_EVENTOS)?;
+    let service_id = user.require_service(ADMIN_EVENTOS)?;
 
     let current_event = repositories::evento::get_by_id(&state.db, id)
         .await?
@@ -362,6 +379,16 @@ pub async fn patch_evento(
         }
     }
 
+    repositories::history::record(
+        &state.db,
+        user.id,
+        service_id,
+        HistoryMethod::Patch,
+        to_json(&current_event),
+        to_json_with_flag(&evento, "imagenes_actualizadas", image_change),
+    )
+    .await;
+
     Ok(Json(evento))
 }
 
@@ -374,7 +401,7 @@ pub async fn change_order_eventos(
     State(state): State<Arc<AppState>>,
     Json(request): Json<Vec<ChangeOrderEvento>>,
 ) -> ApiResult<StatusCode> {
-    user.require(ADMIN_EVENTOS)?;
+    let service_id = user.require_service(ADMIN_EVENTOS)?;
     if request.is_empty() {
         return Err(ApiError::BadRequest(
             "Debe proporcionar al menos un evento.".into(),
@@ -404,7 +431,40 @@ pub async fn change_order_eventos(
             return Err(ApiError::BadRequest("Orden duplicado.".into()));
         }
     }
+
+    let existing_events = repositories::evento::get_all(&state.db).await?;
+    let new_orders: HashMap<i64, i64> = request.iter().map(|item| (item.id, item.orden)).collect();
+    let before_items: Vec<OrderSnapshotItem> = existing_events
+        .iter()
+        .filter(|evento| new_orders.contains_key(&evento.id))
+        .map(|evento| OrderSnapshotItem {
+            id: evento.id,
+            label: evento.titulo.clone(),
+            orden: evento.orden,
+        })
+        .collect();
+    let after_items: Vec<OrderSnapshotItem> = existing_events
+        .iter()
+        .filter_map(|evento| {
+            new_orders.get(&evento.id).map(|&orden| OrderSnapshotItem {
+                id: evento.id,
+                label: evento.titulo.clone(),
+                orden,
+            })
+        })
+        .collect();
+
     repositories::evento::change_order(&state.db, request).await?;
+
+    repositories::history::record(
+        &state.db,
+        user.id,
+        service_id,
+        HistoryMethod::Put,
+        Some(order_snapshot("orden_eventos", before_items)),
+        Some(order_snapshot("orden_eventos", after_items)),
+    )
+    .await;
 
     Ok(StatusCode::NO_CONTENT)
 }
@@ -418,9 +478,20 @@ pub async fn delete_evento(
     State(state): State<Arc<AppState>>,
     Path(id): Path<i64>,
 ) -> ApiResult<Json<Evento>> {
-    user.require(ADMIN_EVENTOS)?;
+    let service_id = user.require_service(ADMIN_EVENTOS)?;
     let evento = repositories::evento::delete(&state.db, id).await?;
     delete_event_images(&state, evento.id, evento.cant_img as usize).await;
+
+    repositories::history::record(
+        &state.db,
+        user.id,
+        service_id,
+        HistoryMethod::Delete,
+        to_json(&evento),
+        None,
+    )
+    .await;
+
     Ok(Json(evento))
 }
 

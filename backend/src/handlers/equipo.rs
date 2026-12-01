@@ -2,7 +2,10 @@ use crate::{
     AppState,
     auth::{auth_user::AuthUser, services::ADMIN_MIEMBROS},
     error::api_error::{ApiError, ApiResult},
-    models::equipo::{ChangeOrderEquipo, Equipo, UpdateEquipo},
+    models::{
+        equipo::{ChangeOrderEquipo, Equipo, UpdateEquipo},
+        history::{HistoryMethod, OrderSnapshotItem, order_snapshot, to_json, to_json_with_flag},
+    },
     repositories, utils,
 };
 use axum::{
@@ -10,7 +13,10 @@ use axum::{
     extract::{Multipart, Path, State},
     http::StatusCode,
 };
-use std::{collections::HashSet, sync::Arc};
+use std::{
+    collections::{HashMap, HashSet},
+    sync::Arc,
+};
 
 /* ==========================================================
    GET ALL
@@ -46,7 +52,7 @@ pub async fn create_equipo(
     State(state): State<Arc<AppState>>,
     mut multipart: Multipart,
 ) -> ApiResult<(StatusCode, Json<Equipo>)> {
-    user.require(ADMIN_MIEMBROS)?;
+    let service_id = user.require_service(ADMIN_MIEMBROS)?;
 
     let mut nombre = String::new();
     let mut apellido = String::new();
@@ -176,6 +182,16 @@ pub async fn create_equipo(
         return Err(ApiError::InternalServerError);
     }
 
+    repositories::history::record(
+        &state.db,
+        user.id,
+        service_id,
+        HistoryMethod::Post,
+        None,
+        to_json(&member),
+    )
+    .await;
+
     Ok((StatusCode::CREATED, Json(member)))
 }
 
@@ -189,7 +205,7 @@ pub async fn patch_equipo(
     Path(id): Path<i64>,
     mut multipart: Multipart,
 ) -> ApiResult<Json<Equipo>> {
-    user.require(ADMIN_MIEMBROS)?;
+    let service_id = user.require_service(ADMIN_MIEMBROS)?;
 
     let mut nombre: Option<String> = None;
     let mut apellido: Option<String> = None;
@@ -295,6 +311,12 @@ pub async fn patch_equipo(
         None => None,
     };
 
+    let before_member = repositories::equipo::get_by_id(&state.db, id)
+        .await?
+        .ok_or(ApiError::NotFound)?;
+
+    let image_updated = avif_image.is_some();
+
     let update = UpdateEquipo {
         orden: None,
         nombre,
@@ -323,6 +345,16 @@ pub async fn patch_equipo(
             })?;
     }
 
+    repositories::history::record(
+        &state.db,
+        user.id,
+        service_id,
+        HistoryMethod::Patch,
+        to_json(&before_member),
+        to_json_with_flag(&member, "imagen_actualizada", image_updated),
+    )
+    .await;
+
     Ok(Json(member))
 }
 
@@ -335,7 +367,7 @@ pub async fn change_order_equipo(
     State(state): State<Arc<AppState>>,
     Json(request): Json<Vec<ChangeOrderEquipo>>,
 ) -> ApiResult<StatusCode> {
-    user.require(ADMIN_MIEMBROS)?;
+    let service_id = user.require_service(ADMIN_MIEMBROS)?;
 
     if request.is_empty() {
         return Err(ApiError::BadRequest(
@@ -361,7 +393,40 @@ pub async fn change_order_equipo(
             return Err(ApiError::BadRequest("Orden duplicado.".into()));
         }
     }
+
+    let existing_members = repositories::equipo::get_all(&state.db).await?;
+    let new_orders: HashMap<i64, i64> = request.iter().map(|item| (item.id, item.orden)).collect();
+    let before_items: Vec<OrderSnapshotItem> = existing_members
+        .iter()
+        .filter(|member| new_orders.contains_key(&member.id))
+        .map(|member| OrderSnapshotItem {
+            id: member.id,
+            label: format!("{} {}", member.nombre, member.apellido).trim().to_string(),
+            orden: member.orden,
+        })
+        .collect();
+    let after_items: Vec<OrderSnapshotItem> = existing_members
+        .iter()
+        .filter_map(|member| {
+            new_orders.get(&member.id).map(|&orden| OrderSnapshotItem {
+                id: member.id,
+                label: format!("{} {}", member.nombre, member.apellido).trim().to_string(),
+                orden,
+            })
+        })
+        .collect();
+
     repositories::equipo::change_order(&state.db, request).await?;
+
+    repositories::history::record(
+        &state.db,
+        user.id,
+        service_id,
+        HistoryMethod::Put,
+        Some(order_snapshot("orden_equipo", before_items)),
+        Some(order_snapshot("orden_equipo", after_items)),
+    )
+    .await;
 
     Ok(StatusCode::NO_CONTENT)
 }
@@ -375,7 +440,7 @@ pub async fn delete_equipo(
     State(state): State<Arc<AppState>>,
     Path(id): Path<i64>,
 ) -> ApiResult<Json<Equipo>> {
-    user.require(ADMIN_MIEMBROS)?;
+    let service_id = user.require_service(ADMIN_MIEMBROS)?;
 
     let member = repositories::equipo::delete(&state.db, id).await?;
 
@@ -392,6 +457,16 @@ pub async fn delete_equipo(
             member.id, error,
         );
     }
+
+    repositories::history::record(
+        &state.db,
+        user.id,
+        service_id,
+        HistoryMethod::Delete,
+        to_json(&member),
+        None,
+    )
+    .await;
 
     Ok(Json(member))
 }

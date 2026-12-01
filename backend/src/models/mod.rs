@@ -1,6 +1,7 @@
 pub mod bingo;
 pub mod equipo;
 pub mod evento;
+pub mod history;
 pub mod img_donation;
 pub mod logro;
 pub mod metodo_donacion;

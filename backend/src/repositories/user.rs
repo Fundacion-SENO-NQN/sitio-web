@@ -268,7 +268,20 @@ pub async fn delete(db: &PgPool, id: i64) -> ApiResult<UserResponse> {
         .await?
         .ok_or(crate::error::api_error::ApiError::NotFound)?;
 
-    base::eliminar_por_id(&mut *tx, &USERS, id).await?;
+    base::eliminar_por_id(&mut *tx, &USERS, id)
+        .await
+        .map_err(|error| {
+            if let sqlx::Error::Database(ref db_error) = error
+                && db_error.is_foreign_key_violation()
+            {
+                return crate::error::api_error::ApiError::Conflict(
+                    "No se puede eliminar un usuario con registros asociados en el historial. Podés desactivarlo en su lugar."
+                        .into(),
+                );
+            }
+
+            crate::error::api_error::ApiError::from(error)
+        })?;
 
     tx.commit().await?;
 

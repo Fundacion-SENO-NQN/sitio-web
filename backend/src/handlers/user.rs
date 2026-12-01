@@ -3,6 +3,7 @@ use crate::{
     auth::{self, auth_user::AuthUser, password::validate_password, services::ADMIN_USERS},
     error::api_error::{ApiError, ApiResult},
     models::{
+        history::{HistoryMethod, to_tagged_json},
         role::{CreateRoleRequest, PatchRoleRequest, Role, RoleWithServices},
         service::Service,
         user::{ChangePasswordRequest, CreateUserRequest, PatchUserRequest, UserResponse},
@@ -14,7 +15,27 @@ use axum::{
     extract::{Path, State},
     http::StatusCode,
 };
+use serde_json::{Value, json};
 use std::sync::Arc;
+
+fn role_snapshot(role: &RoleWithServices) -> Value {
+    json!({
+        "_recurso": "rol",
+        "id": role.id,
+        "name": role.name,
+        "services": role
+            .services
+            .iter()
+            .map(|service| {
+                json!({
+                    "id": service.id,
+                    "name": service.name,
+                    "titulo": service.titulo,
+                })
+            })
+            .collect::<Vec<_>>(),
+    })
+}
 
 pub async fn get_all_users(
     AuthUser(admin): AuthUser,
@@ -34,7 +55,7 @@ pub async fn create_user(
     State(state): State<Arc<AppState>>,
     Json(request): Json<CreateUserRequest>,
 ) -> ApiResult<(StatusCode, Json<UserResponse>)> {
-    admin.require(ADMIN_USERS)?;
+    let service_id = admin.require_service(ADMIN_USERS)?;
 
     validate_password(&request.password)?;
 
@@ -51,7 +72,17 @@ pub async fn create_user(
     )
     .await?;
 
-    Ok((StatusCode::CREATED, Json(user.into())))
+    repositories::history::record(
+        &state.db,
+        admin.id,
+        service_id,
+        HistoryMethod::Post,
+        None,
+        to_tagged_json("usuario", &user),
+    )
+    .await;
+
+    Ok((StatusCode::CREATED, Json(user)))
 }
 
 pub async fn get_user_by_id(
@@ -118,7 +149,7 @@ pub async fn patch_user_active(
     axum::extract::Path(id): axum::extract::Path<i64>,
     Json(active): Json<bool>,
 ) -> ApiResult<(StatusCode, Json<UserResponse>)> {
-    admin.require(ADMIN_USERS)?;
+    let service_id = admin.require_service(ADMIN_USERS)?;
 
     if admin.id == id {
         return Err(ApiError::BadRequest(
@@ -126,14 +157,24 @@ pub async fn patch_user_active(
         ));
     }
 
-    Ok((
-        StatusCode::OK,
-        Json(
-            repositories::user::set_active(&state.db, id, active)
-                .await?
-                .into(),
-        ),
-    ))
+    let before_user: UserResponse = repositories::user::get_by_id(&state.db, id)
+        .await?
+        .ok_or(ApiError::NotFound)?
+        .into();
+
+    let updated_user = repositories::user::set_active(&state.db, id, active).await?;
+
+    repositories::history::record(
+        &state.db,
+        admin.id,
+        service_id,
+        HistoryMethod::Patch,
+        to_tagged_json("usuario", &before_user),
+        to_tagged_json("usuario", &updated_user),
+    )
+    .await;
+
+    Ok((StatusCode::OK, Json(updated_user)))
 }
 
 pub async fn patch_user_password(
@@ -142,7 +183,7 @@ pub async fn patch_user_password(
     Path(id): Path<i64>,
     Json(payload): Json<ChangePasswordRequest>,
 ) -> ApiResult<(StatusCode, Json<UserResponse>)> {
-    admin.require(ADMIN_USERS)?;
+    let service_id = admin.require_service(ADMIN_USERS)?;
 
     let user = repositories::user::get_by_id(&state.db, id)
         .await?
@@ -179,6 +220,26 @@ pub async fn patch_user_password(
 
     repositories::user::change_password(&state.db, id, new_password_hash).await?;
 
+    repositories::history::record(
+        &state.db,
+        admin.id,
+        service_id,
+        HistoryMethod::Patch,
+        Some(json!({
+            "_recurso": "usuario_contrasena",
+            "id": user.id,
+            "username": user.username,
+            "contrasena_actualizada": false,
+        })),
+        Some(json!({
+            "_recurso": "usuario_contrasena",
+            "id": user.id,
+            "username": user.username,
+            "contrasena_actualizada": true,
+        })),
+    )
+    .await;
+
     Ok((StatusCode::OK, Json(user.into())))
 }
 
@@ -188,13 +249,26 @@ pub async fn patch_user(
     axum::extract::Path(id): axum::extract::Path<i64>,
     Json(user_update): Json<PatchUserRequest>,
 ) -> ApiResult<Json<UserResponse>> {
-    admin.require(ADMIN_USERS)?;
+    let service_id = admin.require_service(ADMIN_USERS)?;
 
-    Ok(Json(
-        repositories::user::update(&state.db, id, user_update)
-            .await?
-            .into(),
-    ))
+    let before_user: UserResponse = repositories::user::get_by_id(&state.db, id)
+        .await?
+        .ok_or(ApiError::NotFound)?
+        .into();
+
+    let updated_user = repositories::user::update(&state.db, id, user_update).await?;
+
+    repositories::history::record(
+        &state.db,
+        admin.id,
+        service_id,
+        HistoryMethod::Patch,
+        to_tagged_json("usuario", &before_user),
+        to_tagged_json("usuario", &updated_user),
+    )
+    .await;
+
+    Ok(Json(updated_user))
 }
 
 pub async fn get_all_roles(
@@ -229,9 +303,21 @@ pub async fn post_role(
     State(state): State<Arc<AppState>>,
     Json(request): Json<CreateRoleRequest>,
 ) -> ApiResult<Json<RoleWithServices>> {
-    admin.require(ADMIN_USERS)?;
+    let service_id = admin.require_service(ADMIN_USERS)?;
 
-    Ok(Json(repositories::role::create(&state.db, request).await?))
+    let role = repositories::role::create(&state.db, request).await?;
+
+    repositories::history::record(
+        &state.db,
+        admin.id,
+        service_id,
+        HistoryMethod::Post,
+        None,
+        Some(role_snapshot(&role)),
+    )
+    .await;
+
+    Ok(Json(role))
 }
 
 pub async fn delete_user(
@@ -239,9 +325,19 @@ pub async fn delete_user(
     State(state): State<Arc<AppState>>,
     Path(id): Path<i64>,
 ) -> ApiResult<Json<UserResponse>> {
-    admin.require(ADMIN_USERS)?;
+    let service_id = admin.require_service(ADMIN_USERS)?;
 
     let user = delete(&state.db, id).await?;
+
+    repositories::history::record(
+        &state.db,
+        admin.id,
+        service_id,
+        HistoryMethod::Delete,
+        to_tagged_json("usuario", &user),
+        None,
+    )
+    .await;
 
     Ok(Json(user))
 }
@@ -263,11 +359,25 @@ pub async fn patch_role(
     Path(id): Path<i64>,
     Json(request): Json<PatchRoleRequest>,
 ) -> ApiResult<Json<RoleWithServices>> {
-    admin.require(ADMIN_USERS)?;
+    let service_id = admin.require_service(ADMIN_USERS)?;
 
-    Ok(Json(
-        repositories::role::update(&state.db, id, request).await?,
-    ))
+    let before_role = repositories::role::get_by_id(&state.db, id)
+        .await?
+        .ok_or(ApiError::NotFound)?;
+
+    let role = repositories::role::update(&state.db, id, request).await?;
+
+    repositories::history::record(
+        &state.db,
+        admin.id,
+        service_id,
+        HistoryMethod::Patch,
+        Some(role_snapshot(&before_role)),
+        Some(role_snapshot(&role)),
+    )
+    .await;
+
+    Ok(Json(role))
 }
 
 pub async fn delete_role(
@@ -275,12 +385,25 @@ pub async fn delete_role(
     State(state): State<Arc<AppState>>,
     Path(id): Path<i64>,
 ) -> ApiResult<Json<Role>> {
-    admin.require(ADMIN_USERS)?;
+    let service_id = admin.require_service(ADMIN_USERS)?;
 
-    Ok(Json(
-        repositories::role::delete(&state.db, id)
-            .await?
-            .ok_or(crate::error::api_error::ApiError::NotFound)?
-            .into(),
-    ))
+    let before_role = repositories::role::get_by_id(&state.db, id)
+        .await?
+        .ok_or(ApiError::NotFound)?;
+
+    let deleted_role = repositories::role::delete(&state.db, id)
+        .await?
+        .ok_or(ApiError::NotFound)?;
+
+    repositories::history::record(
+        &state.db,
+        admin.id,
+        service_id,
+        HistoryMethod::Delete,
+        Some(role_snapshot(&before_role)),
+        None,
+    )
+    .await;
+
+    Ok(Json(deleted_role))
 }
