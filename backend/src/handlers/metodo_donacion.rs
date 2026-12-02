@@ -5,11 +5,15 @@ use crate::{
     models::{
         history::{HistoryMethod, to_json, to_json_with_flag},
         metodo_donacion::{
-            CreateInformacionDonacionRequest, CreateMetodoDonacionRequest,
-            MetodoDonacionResponse, PatchInformacionDonacionRequest, PatchMetodoDonacionRequest,
+            CreateInformacionDonacionRequest, CreateMetodoDonacionRequest, MetodoDonacionResponse,
+            PatchInformacionDonacionRequest, PatchMetodoDonacionRequest,
         },
     },
     repositories,
+    utils::multipart::{
+        MAX_LONG_TEXT_FIELD_BYTES, MAX_SHORT_TEXT_FIELD_BYTES, read_field_bytes_limited,
+        read_field_text_limited,
+    },
 };
 use axum::{
     Json,
@@ -315,7 +319,7 @@ pub async fn delete_metodo_donacion(
 async fn parse_multipart(mut multipart: Multipart) -> ApiResult<MetodoDonacionMultipart> {
     let mut result = MetodoDonacionMultipart::default();
 
-    while let Some(field) = multipart.next_field().await.map_err(|error| {
+    while let Some(mut field) = multipart.next_field().await.map_err(|error| {
         eprintln!("Invalid donation method multipart body: {error}");
 
         ApiError::BadRequest("Cuerpo multiparte no válido.".into())
@@ -325,28 +329,34 @@ async fn parse_multipart(mut multipart: Multipart) -> ApiResult<MetodoDonacionMu
         match field_name.as_str() {
             "nombre" => {
                 result.nombre = Some(
-                    field
-                        .text()
-                        .await
-                        .map_err(|_| ApiError::BadRequest("Nombre inválido.".into()))?,
+                    read_field_text_limited(
+                        &mut field,
+                        MAX_SHORT_TEXT_FIELD_BYTES,
+                        "Nombre inválido.",
+                    )
+                    .await?,
                 );
             }
 
             "descripcion" => {
                 result.descripcion = Some(
-                    field
-                        .text()
-                        .await
-                        .map_err(|_| ApiError::BadRequest("Descripción inválida.".into()))?,
+                    read_field_text_limited(
+                        &mut field,
+                        MAX_LONG_TEXT_FIELD_BYTES,
+                        "Descripción inválida.",
+                    )
+                    .await?,
                 );
             }
 
             "informacion" => {
                 result.informacion_json = Some(
-                    field
-                        .text()
-                        .await
-                        .map_err(|_| ApiError::BadRequest("Información inválida.".into()))?,
+                    read_field_text_limited(
+                        &mut field,
+                        MAX_LONG_TEXT_FIELD_BYTES,
+                        "Información inválida.",
+                    )
+                    .await?,
                 );
             }
 
@@ -357,12 +367,16 @@ async fn parse_multipart(mut multipart: Multipart) -> ApiResult<MetodoDonacionMu
 
                 validate_svg_file_metadata(file_name.as_deref(), content_type.as_deref())?;
 
-                let bytes = field
-                    .bytes()
-                    .await
-                    .map_err(|_| ApiError::BadRequest("No se pudo leer el ícono SVG.".into()))?;
+                let bytes = read_field_bytes_limited(
+                    &mut field,
+                    MAX_ICON_SIZE,
+                    "No se pudo leer el ícono SVG.",
+                    "El archivo SVG está vacío.",
+                    "El ícono SVG no puede superar los 512 KB.",
+                )
+                .await?;
 
-                result.icon = Some(sanitize_svg(bytes.as_ref())?);
+                result.icon = Some(sanitize_svg(&bytes)?);
             }
 
             _ => {

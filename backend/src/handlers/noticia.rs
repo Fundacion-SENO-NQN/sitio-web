@@ -10,7 +10,14 @@ use crate::{
         self,
         noticia::{self, ChangeOrderError},
     },
-    utils::{date_spanish::fecha_actual_espanol, image::convert_to_avif},
+    utils::{
+        date_spanish::fecha_actual_espanol,
+        image::convert_to_avif,
+        multipart::{
+            MAX_LONG_TEXT_FIELD_BYTES, MAX_SHORT_TEXT_FIELD_BYTES, read_field_bytes_limited,
+            read_field_text_limited,
+        },
+    },
 };
 use axum::{
     Json,
@@ -18,7 +25,6 @@ use axum::{
     http::StatusCode,
     response::IntoResponse,
 };
-use bytes::Bytes;
 use std::{collections::HashMap, sync::Arc};
 
 const MAX_IMAGES: usize = 10;
@@ -98,7 +104,7 @@ pub async fn create(
 ) -> Result<impl IntoResponse, ApiError> {
     let service_id = admin.require_service(ADMIN_NOTICIAS)?;
 
-    let payload = parse_multipart(multipart).await?;
+    let payload = parse_multipart(&state, multipart).await?;
 
     let titulo = required_text(payload.titulo, "El título es requerido.")?;
 
@@ -116,19 +122,14 @@ pub async fn create(
         _ => fecha_actual_espanol(),
     };
 
-    let converted_images = convert_images(payload.images).await?;
+    let converted_images = payload.images;
+    let image_count = converted_images.len();
 
-    let noticia = noticia::create(
-        &state.db,
-        fecha,
-        titulo,
-        contenido,
-        converted_images.len() as i64,
-    )
-    .await
-    .map_err(ApiError::from)?;
+    let noticia = noticia::create(&state.db, fecha, titulo, contenido, image_count as i64)
+        .await
+        .map_err(ApiError::from)?;
 
-    let upload_result = upload_images(&state, noticia.id, &converted_images).await;
+    let upload_result = upload_images(&state, noticia.id, converted_images).await;
 
     if let Err(error) = upload_result {
         eprintln!("Error uploading news images: {error}");
@@ -139,7 +140,7 @@ pub async fn create(
          */
         let _ = noticia::delete(&state.db, noticia.id).await;
 
-        let _ = delete_images(&state, noticia.id, converted_images.len()).await;
+        let _ = delete_images(&state, noticia.id, image_count).await;
 
         return Err(ApiError::BadRequest(String::from(
             "No se pudieron guardar las imágenes.",
@@ -178,7 +179,7 @@ pub async fn update(
         .map_err(ApiError::from)?
         .ok_or_else(|| ApiError::BadRequest(String::from("La noticia no existe.")))?;
 
-    let payload = parse_multipart(multipart).await?;
+    let payload = parse_multipart(&state, multipart).await?;
 
     let titulo = optional_required_text(payload.titulo, "El título no puede estar vacío.")?;
 
@@ -191,9 +192,10 @@ pub async fn update(
 
     let mut new_image_count = None;
     if has_new_images {
-        let converted_images = convert_images(payload.images).await?;
+        let converted_images = payload.images;
+        let converted_len = converted_images.len();
 
-        upload_images(&state, id, &converted_images)
+        upload_images(&state, id, converted_images)
             .await
             .map_err(|error| {
                 eprintln!("Error replacing news images: {error}");
@@ -205,8 +207,8 @@ pub async fn update(
          * Si antes había más imágenes, eliminamos las
          * posiciones sobrantes.
          */
-        if converted_images.len() < current.cant_img as usize {
-            let keys = (converted_images.len()..current.cant_img as usize)
+        if converted_len < current.cant_img as usize {
+            let keys = (converted_len..current.cant_img as usize)
                 .map(|index| noticia_image_key(id, index))
                 .collect::<Vec<_>>();
 
@@ -219,7 +221,7 @@ pub async fn update(
             })?;
         }
 
-        new_image_count = Some(converted_images.len() as i64);
+        new_image_count = Some(converted_len as i64);
     }
     let updated = noticia::update(
         &state.db,
@@ -355,17 +357,17 @@ struct NoticiaMultipart {
     titulo: Option<String>,
     contenido: Option<String>,
     fecha: Option<String>,
-    images: Vec<RawImage>,
+    images: Vec<Vec<u8>>,
 }
 
-struct RawImage {
-    bytes: Bytes,
-}
-
-async fn parse_multipart(mut multipart: Multipart) -> Result<NoticiaMultipart, ApiError> {
+async fn parse_multipart(
+    state: &AppState,
+    mut multipart: Multipart,
+) -> Result<NoticiaMultipart, ApiError> {
     let mut payload = NoticiaMultipart::default();
+    let mut _media_permit = None;
 
-    while let Some(field) = multipart
+    while let Some(mut field) = multipart
         .next_field()
         .await
         .map_err(|_| ApiError::BadRequest(String::from("El formulario multipart no es válido.")))?
@@ -375,65 +377,79 @@ async fn parse_multipart(mut multipart: Multipart) -> Result<NoticiaMultipart, A
         match field_name.as_str() {
             "titulo" => {
                 payload.titulo = Some(
-                    field
-                        .text()
-                        .await
-                        .map_err(|_| invalid_form_field("titulo"))?,
+                    read_field_text_limited(
+                        &mut field,
+                        MAX_SHORT_TEXT_FIELD_BYTES,
+                        "El campo titulo no es válido.",
+                    )
+                    .await?,
                 );
             }
 
             "contenido" => {
                 payload.contenido = Some(
-                    field
-                        .text()
-                        .await
-                        .map_err(|_| invalid_form_field("contenido"))?,
+                    read_field_text_limited(
+                        &mut field,
+                        MAX_LONG_TEXT_FIELD_BYTES,
+                        "El campo contenido no es válido.",
+                    )
+                    .await?,
                 );
             }
 
             "fecha" => {
                 payload.fecha = Some(
-                    field
-                        .text()
-                        .await
-                        .map_err(|_| invalid_form_field("fecha"))?,
+                    read_field_text_limited(
+                        &mut field,
+                        MAX_SHORT_TEXT_FIELD_BYTES,
+                        "El campo fecha no es válido.",
+                    )
+                    .await?,
                 );
             }
 
             "images" | "imagenes" | "image" => {
                 if payload.images.len() >= MAX_IMAGES {
-                    return Err(ApiError::BadRequest(String::from(format!(
+                    return Err(ApiError::BadRequest(format!(
                         "Se permiten como máximo {MAX_IMAGES} imágenes.",
-                    ))));
-                }
-
-                let content_type = field.content_type().map(str::to_string);
-
-                if let Some(content_type) = content_type {
-                    if !VALID_IMAGE_TYPES.contains(&content_type.as_str()) {
-                        return Err(ApiError::BadRequest(String::from(
-                            "Una de las imágenes tiene un formato no permitido.",
-                        )));
-                    }
-                }
-
-                let bytes = field.bytes().await.map_err(|_| {
-                    ApiError::BadRequest(String::from("No se pudo leer una de las imágenes."))
-                })?;
-
-                if bytes.is_empty() {
-                    return Err(ApiError::BadRequest(String::from(
-                        "Una de las imágenes está vacía.",
                     )));
                 }
 
-                if bytes.len() > MAX_IMAGE_SIZE {
+                if let Some(content_type) = field.content_type()
+                    && !VALID_IMAGE_TYPES.contains(&content_type)
+                {
                     return Err(ApiError::BadRequest(String::from(
-                        "Una de las imágenes supera el límite de 12 MB.",
+                        "Una de las imágenes tiene un formato no permitido.",
                     )));
                 }
 
-                payload.images.push(RawImage { bytes });
+                if _media_permit.is_none() {
+                    _media_permit = Some(state.acquire_media_slot().await?);
+                }
+
+                let raw_bytes = read_field_bytes_limited(
+                    &mut field,
+                    MAX_IMAGE_SIZE,
+                    "No se pudo leer una de las imágenes.",
+                    "Una de las imágenes está vacía.",
+                    "Una de las imágenes supera el límite de 12 MB.",
+                )
+                .await?;
+
+                let avif = tokio::task::spawn_blocking(move || convert_to_avif(raw_bytes))
+                    .await
+                    .map_err(|error| {
+                        eprintln!("Image task error: {error}");
+
+                        ApiError::BadRequest(String::from("No se pudo procesar una imagen."))
+                    })?
+                    .map_err(|error| {
+                        eprintln!("Invalid image: {error}");
+
+                        ApiError::BadRequest(String::from("Una de las imágenes no es válida."))
+                    })?;
+
+                payload.images.push(avif);
             }
 
             _ => {
@@ -449,47 +465,18 @@ async fn parse_multipart(mut multipart: Multipart) -> Result<NoticiaMultipart, A
 }
 
 /* ==========================================================
-   CONVERSIÓN
-========================================================== */
-
-async fn convert_images(images: Vec<RawImage>) -> Result<Vec<Vec<u8>>, ApiError> {
-    let mut converted = Vec::with_capacity(images.len());
-
-    for image in images {
-        let bytes = image.bytes.to_vec();
-
-        let result = tokio::task::spawn_blocking(move || convert_to_avif(&bytes))
-            .await
-            .map_err(|error| {
-                eprintln!("Image task error: {error}");
-
-                ApiError::BadRequest(String::from("No se pudo procesar una imagen."))
-            })?
-            .map_err(|error| {
-                eprintln!("Invalid image: {error}");
-
-                ApiError::BadRequest(String::from("Una de las imágenes no es válida."))
-            })?;
-
-        converted.push(result);
-    }
-
-    Ok(converted)
-}
-
-/* ==========================================================
    R2
 ========================================================== */
 
 async fn upload_images(
     state: &Arc<AppState>,
     noticia_id: i64,
-    images: &[Vec<u8>],
+    images: Vec<Vec<u8>>,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-    for (index, image) in images.iter().enumerate() {
+    for (index, image) in images.into_iter().enumerate() {
         let key = noticia_image_key(noticia_id, index);
 
-        state.r2.upload_avif(&key, image.clone()).await?;
+        state.r2.upload_avif(&key, image).await?;
     }
 
     Ok(())
@@ -554,10 +541,6 @@ fn optional_required_text(
     }
 
     Ok(Some(value))
-}
-
-fn invalid_form_field(field: &str) -> ApiError {
-    ApiError::BadRequest(String::from(format!("El campo {field} no es válido.")))
 }
 
 /* ==========================================================

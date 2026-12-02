@@ -2,6 +2,8 @@ use chrono::{DateTime, Utc};
 
 use reqwest::Client;
 
+use serde::Serialize;
+
 use sqlx::{FromRow, PgPool};
 
 use std::{env, error::Error, io, time::Duration};
@@ -21,6 +23,14 @@ const FAILED_RETRY_DELAY_SECONDS: i64 = 60;
  */
 const STALE_PROCESSING_MINUTES: i64 = 10;
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(tag = "status", rename_all = "snake_case")]
+pub enum RebuildRunOutcome {
+    Disabled,
+    Idle,
+    Triggered { requested_at: DateTime<Utc> },
+}
+
 #[derive(Clone)]
 pub struct FrontendRebuildService {
     db: PgPool,
@@ -32,6 +42,8 @@ pub struct FrontendRebuildService {
     rebuild_delay_seconds: i64,
 
     poll_seconds: u64,
+
+    in_process_worker: bool,
 }
 
 #[derive(Debug, FromRow)]
@@ -54,6 +66,8 @@ impl FrontendRebuildService {
         let poll_seconds =
             read_positive_u64_environment("FRONTEND_REBUILD_POLL_SECONDS", DEFAULT_POLL_SECONDS);
 
+        let in_process_worker = read_bool_environment("FRONTEND_REBUILD_IN_PROCESS", true);
+
         Self {
             db,
 
@@ -64,6 +78,8 @@ impl FrontendRebuildService {
             rebuild_delay_seconds,
 
             poll_seconds,
+
+            in_process_worker,
         }
     }
 
@@ -76,6 +92,15 @@ impl FrontendRebuildService {
             println!(
                 "Frontend rebuild worker disabled: \
                  CLOUDFLARE_PAGES_DEPLOY_HOOK is not configured."
+            );
+
+            return;
+        }
+
+        if !self.in_process_worker {
+            println!(
+                "Frontend rebuild in-process polling disabled: \
+                 expecting external trigger on /internal/maintenance/frontend-rebuild."
             );
 
             return;
@@ -94,7 +119,7 @@ impl FrontendRebuildService {
         loop {
             interval.tick().await;
 
-            if let Err(error) = self.process_pending_rebuild().await {
+            if let Err(error) = self.run_once().await {
                 eprintln!("Frontend rebuild worker error: {error}");
             }
         }
@@ -145,13 +170,17 @@ impl FrontendRebuildService {
        PROCESS PENDING BUILD
     ====================================================== */
 
-    async fn process_pending_rebuild(&self) -> Result<(), DynError> {
+    pub async fn run_once(&self) -> Result<RebuildRunOutcome, DynError> {
+        let Some(hook_url) = self.deploy_hook_url.as_deref() else {
+            return Ok(RebuildRunOutcome::Disabled);
+        };
+
         /*
          * This single atomic UPDATE claims the work.
          *
-         * When two backend instances execute it at the same
-         * time, only one can change processing to true and
-         * receive the RETURNING row.
+         * When two backend instances or concurrent external triggers
+         * execute it at the same time, only one can change processing
+         * to true and receive the RETURNING row.
          */
         let claimed = sqlx::query_as::<_, ClaimedRebuild>(
             r#"
@@ -206,15 +235,8 @@ impl FrontendRebuildService {
         .await?;
 
         let Some(claimed) = claimed else {
-            return Ok(());
+            return Ok(RebuildRunOutcome::Idle);
         };
-
-        let hook_url = self.deploy_hook_url.as_deref().ok_or_else(|| {
-            io::Error::new(
-                io::ErrorKind::NotFound,
-                "The Cloudflare deploy hook is not configured.",
-            )
-        })?;
 
         println!(
             "Triggering frontend rebuild for changes requested at {}",
@@ -234,7 +256,9 @@ impl FrontendRebuildService {
 
                 println!("Cloudflare frontend build was triggered successfully.");
 
-                Ok(())
+                Ok(RebuildRunOutcome::Triggered {
+                    requested_at: claimed.requested_at,
+                })
             }
 
             Ok(response) => {
@@ -249,7 +273,7 @@ impl FrontendRebuildService {
 
                 self.mark_failure(&message).await?;
 
-                Err(Box::new(io::Error::new(io::ErrorKind::Other, message)))
+                Err(Box::new(io::Error::other(message)))
             }
 
             Err(error) => {
@@ -339,6 +363,17 @@ fn read_positive_u64_environment(name: &str, default: u64) -> u64 {
         .ok()
         .and_then(|value| value.parse::<u64>().ok())
         .filter(|value| *value > 0)
+        .unwrap_or(default)
+}
+
+fn read_bool_environment(name: &str, default: bool) -> bool {
+    env::var(name)
+        .ok()
+        .map(|value| match value.trim().to_ascii_lowercase().as_str() {
+            "1" | "true" | "yes" => true,
+            "0" | "false" | "no" => false,
+            _ => default,
+        })
         .unwrap_or(default)
 }
 

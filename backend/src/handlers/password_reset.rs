@@ -48,9 +48,10 @@ pub async fn forgot(
         )
     })?;
     // Mismo estado y mensaje sin esperar búsquedas ni SMTP: no revela cuentas.
-    tokio::spawn(async move {
+    let task_state = state.clone();
+    state.background_tasks.spawn(async move {
         let _permit = permit;
-        if let Err(stage) = send_recovery(&state, &identifier).await {
+        if let Err(stage) = send_recovery(&task_state, &identifier).await {
             // Solo etapas fijas, nunca correo, token, contraseña o respuestas SMTP.
             eprintln!(
                 "Password recovery failed [{stage}]; check database migration and SMTP configuration"
@@ -124,16 +125,20 @@ pub async fn reset(
         .await?
         .ok_or_else(|| ApiError::BadRequest(INVALID_LINK.into()))?;
     // Una falla de la notificación no revierte el cambio ya confirmado.
-    tokio::spawn(async move {
-        if state
-            .email
-            .send_password_changed(&account.email)
-            .await
-            .is_err()
-        {
-            eprintln!("Password changed notification could not be delivered");
-        }
-    });
+    if let Some(email_permit) = state.password_reset.email_slot() {
+        let task_state = state.clone();
+        state.background_tasks.spawn(async move {
+            let _permit = email_permit;
+            if task_state
+                .email
+                .send_password_changed(&account.email)
+                .await
+                .is_err()
+            {
+                eprintln!("Password changed notification could not be delivered");
+            }
+        });
+    }
     Ok(Json(Message {
         message: "Tu contraseña fue actualizada. Iniciá sesión con la nueva contraseña.",
     }))

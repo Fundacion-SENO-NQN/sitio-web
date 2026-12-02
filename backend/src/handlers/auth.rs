@@ -4,7 +4,9 @@ use crate::{
     models::user::{LoginRequest, LoginResponse},
 };
 use axum::{Json, extract::State};
-use std::sync::Arc;
+use std::{sync::Arc, time::Duration};
+
+const LOGIN_HASH_WAIT_TIMEOUT: Duration = Duration::from_secs(10);
 
 pub async fn login(
     State(state): State<Arc<AppState>>,
@@ -18,7 +20,26 @@ pub async fn login(
     if !user.active {
         return Err(ApiError::Forbidden);
     }
-    if !auth::password::verify_password(&request.password, &user.password_hash) {
+    let permit = state
+        .password_reset
+        .acquire_hash_slot(LOGIN_HASH_WAIT_TIMEOUT)
+        .await
+        .ok_or_else(|| {
+            ApiError::ServiceUnavailable(
+                "Hay varias solicitudes de autenticación en curso. Volvé a intentar en un momento."
+                    .into(),
+            )
+        })?;
+    let password = request.password;
+    let stored_hash = user.password_hash.clone();
+    let valid = tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        auth::password::verify_password(&password, &stored_hash)
+    })
+    .await
+    .map_err(|_| ApiError::InternalServerError)?;
+
+    if !valid {
         return Err(ApiError::Unauthorized);
     }
     let token = auth::jwt::generate_token(user.id, user.auth_version, &state.jwt_secret)

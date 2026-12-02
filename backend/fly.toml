@@ -1,19 +1,26 @@
 app = "sitio-web-fundacion-seno"
 primary_region = "ams"
+kill_signal = "SIGTERM"
+kill_timeout = "30s"
+swap_size_mb = 256
 
 [env]
 PORT = "8080"
+MEDIA_MAX_CONCURRENCY = "1"
+ARGON2_MAX_CONCURRENCY = "2"
 
 [http_service]
-auto_start_machines = true
-auto_stop_machines = true
+internal_port = 8080
 force_https = true
-internal_port = 8_080
+auto_stop_machines = "stop"
+auto_start_machines = true
+# Mantener en 1 hasta validar en testing el apagado/encendido automático,
+# el cron externo en Supabase (backend/sql/external_maintenance_cron.sql)
+# y el primer request desde el frontend tras reposo.
 min_machines_running = 1
-processes = [ "app" ]
+processes = ["app"]
 
 [[vm]]
 cpu_kind = "shared"
 cpus = 1
-memory = "1gb"
-memory_mb = 1_024
+memory = "256mb"
