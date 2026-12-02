@@ -7,6 +7,7 @@ pub mod img_donation;
 pub mod instagram;
 pub mod logro;
 pub mod logro_fav;
+pub mod maintenance;
 pub mod metodo_donacion;
 pub mod noticia;
 pub mod password_reset;

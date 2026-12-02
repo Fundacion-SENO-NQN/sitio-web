@@ -53,7 +53,9 @@ pub async fn create_logro_fav(
     let before = repositories::logro_fav::get_all(&state.db).await?;
 
     let fav = repositories::logro_fav::create(&state.db, request.logro_id, request.orden).await?;
-    let after = repositories::logro_fav::get_all(&state.db).await.unwrap_or_default();
+    let after = repositories::logro_fav::get_all(&state.db)
+        .await
+        .unwrap_or_default();
 
     repositories::history::record(
         &state.db,
@@ -77,7 +79,9 @@ pub async fn delete_logro_fav(
     let before = repositories::logro_fav::get_all(&state.db).await?;
 
     let fav = repositories::logro_fav::delete(&state.db, id).await?;
-    let after = repositories::logro_fav::get_all(&state.db).await.unwrap_or_default();
+    let after = repositories::logro_fav::get_all(&state.db)
+        .await
+        .unwrap_or_default();
 
     repositories::history::record(
         &state.db,
@@ -128,7 +132,9 @@ pub async fn replace_logros_fav(
 
     repositories::logro_fav::replace_all(&state.db, request).await?;
 
-    let after = repositories::logro_fav::get_all(&state.db).await.unwrap_or_default();
+    let after = repositories::logro_fav::get_all(&state.db)
+        .await
+        .unwrap_or_default();
 
     repositories::history::record(
         &state.db,

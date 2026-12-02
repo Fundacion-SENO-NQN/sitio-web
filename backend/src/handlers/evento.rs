@@ -6,7 +6,14 @@ use crate::{
         evento::{ChangeOrderEvento, Evento, UpdateEvento, UrlEventoInput, UrlEventoPatch},
         history::{HistoryMethod, OrderSnapshotItem, order_snapshot, to_json, to_json_with_flag},
     },
-    repositories, utils,
+    repositories,
+    utils::{
+        self,
+        multipart::{
+            MAX_LONG_TEXT_FIELD_BYTES, MAX_SHORT_TEXT_FIELD_BYTES, read_field_bytes_limited,
+            read_field_text_limited,
+        },
+    },
 };
 
 use axum::{
@@ -67,40 +74,61 @@ pub async fn create_evento(
     let mut url: Option<String> = None;
     let mut url_titulo: Option<String> = None;
 
-    let mut images: Vec<Vec<u8>> = Vec::new();
-    while let Some(field) = multipart.next_field().await.map_err(|error| {
+    let mut avif_images: Vec<Vec<u8>> = Vec::new();
+    let mut media_permit = None;
+    while let Some(mut field) = multipart.next_field().await.map_err(|error| {
         eprintln!("Invalid event multipart body: {error}",);
 
         ApiError::BadRequest("Cuerpo multiparte no válido.".into())
     })? {
         match field.name() {
             Some("titulo") => {
-                titulo = read_text(field, "Título inválido.").await?;
+                titulo =
+                    read_text(&mut field, MAX_SHORT_TEXT_FIELD_BYTES, "Título inválido.").await?;
             }
 
             Some("descripcion") => {
-                descripcion = read_text(field, "Descripción inválida.").await?;
+                descripcion = read_text(
+                    &mut field,
+                    MAX_LONG_TEXT_FIELD_BYTES,
+                    "Descripción inválida.",
+                )
+                .await?;
             }
 
             Some("lugar") => {
-                lugar = normalize_nullable(read_text(field, "Lugar inválido.").await?);
+                lugar = normalize_nullable(
+                    read_text(&mut field, MAX_SHORT_TEXT_FIELD_BYTES, "Lugar inválido.").await?,
+                );
             }
 
             Some("fecha") => {
-                fecha = normalize_nullable(read_text(field, "Fecha inválida.").await?);
+                fecha = normalize_nullable(
+                    read_text(&mut field, MAX_SHORT_TEXT_FIELD_BYTES, "Fecha inválida.").await?,
+                );
             }
 
             Some("horario") => {
-                horario = normalize_nullable(read_text(field, "Horario inválido.").await?);
+                horario = normalize_nullable(
+                    read_text(&mut field, MAX_SHORT_TEXT_FIELD_BYTES, "Horario inválido.").await?,
+                );
             }
 
             Some("url") => {
-                url = normalize_nullable(read_text(field, "URL inválida.").await?);
+                url = normalize_nullable(
+                    read_text(&mut field, MAX_SHORT_TEXT_FIELD_BYTES, "URL inválida.").await?,
+                );
             }
 
             Some("url_titulo") => {
-                url_titulo =
-                    normalize_nullable(read_text(field, "Título del enlace inválido.").await?);
+                url_titulo = normalize_nullable(
+                    read_text(
+                        &mut field,
+                        MAX_SHORT_TEXT_FIELD_BYTES,
+                        "Título del enlace inválido.",
+                    )
+                    .await?,
+                );
             }
 
             /*
@@ -108,15 +136,20 @@ pub async fn create_evento(
              * append multiple files using the same field.
              */
             Some("image") | Some("imagen") | Some("images") => {
-                if images.len() >= MAX_EVENT_IMAGES {
+                if avif_images.len() >= MAX_EVENT_IMAGES {
                     return Err(ApiError::BadRequest(format!(
                         "Un evento puede tener como máximo {MAX_EVENT_IMAGES} imágenes.",
                     )));
                 }
 
-                let image = read_image(field).await?;
+                if media_permit.is_none() {
+                    media_permit = Some(state.acquire_media_slot().await?);
+                }
 
-                images.push(image);
+                let image_index = avif_images.len();
+                let raw_image = read_image(&mut field).await?;
+                let avif = convert_image_blocking(raw_image, image_index).await?;
+                avif_images.push(avif);
             }
 
             /*
@@ -126,20 +159,20 @@ pub async fn create_evento(
             _ => {}
         }
     }
+    drop(media_permit);
+
     let titulo = titulo.trim();
     let descripcion = descripcion.trim();
 
     validate_required(titulo, "El título es requerido.")?;
 
     validate_required(descripcion, "La descripción es requerida.")?;
-    if images.is_empty() {
+    if avif_images.is_empty() {
         return Err(ApiError::BadRequest(
             "Debe proporcionar al menos una imagen.".into(),
         ));
     }
     let url_data = build_create_url(url, url_titulo)?;
-
-    let avif_images = convert_images(images)?;
 
     let cant_img = avif_images.len() as i64;
     let evento = repositories::evento::create(
@@ -153,7 +186,6 @@ pub async fn create_evento(
         url_data,
     )
     .await?;
-    let mut uploaded_images = 0usize;
 
     for (index, avif_image) in avif_images.into_iter().enumerate() {
         let key = event_image_key(evento.id, index);
@@ -170,7 +202,7 @@ pub async fn create_evento(
                 index, evento.id, error_message,
             );
 
-            delete_event_images(&state, evento.id, uploaded_images).await;
+            delete_event_images(&state, evento.id, index).await;
 
             if let Err(rollback_error) = repositories::evento::delete(&state.db, evento.id).await {
                 eprintln!(
@@ -181,8 +213,6 @@ pub async fn create_evento(
 
             return Err(ApiError::InternalServerError);
         }
-
-        uploaded_images += 1;
     }
 
     repositories::history::record(
@@ -229,66 +259,92 @@ pub async fn patch_evento(
     let mut url_title_was_sent = false;
     let mut url_title_value: Option<String> = None;
 
-    let mut images: Vec<Vec<u8>> = Vec::new();
+    let mut avif_images: Vec<Vec<u8>> = Vec::new();
+    let mut media_permit = None;
 
-    while let Some(field) = multipart.next_field().await.map_err(|error| {
+    while let Some(mut field) = multipart.next_field().await.map_err(|error| {
         eprintln!("Invalid event multipart body: {error}",);
 
         ApiError::BadRequest("Cuerpo multiparte no válido.".into())
     })? {
         match field.name() {
             Some("titulo") => {
-                titulo = Some(read_text(field, "Título inválido.").await?);
+                titulo = Some(
+                    read_text(&mut field, MAX_SHORT_TEXT_FIELD_BYTES, "Título inválido.").await?,
+                );
             }
 
             Some("descripcion") => {
-                descripcion = Some(read_text(field, "Descripción inválida.").await?);
+                descripcion = Some(
+                    read_text(
+                        &mut field,
+                        MAX_LONG_TEXT_FIELD_BYTES,
+                        "Descripción inválida.",
+                    )
+                    .await?,
+                );
             }
 
             Some("lugar") => {
                 lugar = Some(normalize_nullable(
-                    read_text(field, "Lugar inválido.").await?,
+                    read_text(&mut field, MAX_SHORT_TEXT_FIELD_BYTES, "Lugar inválido.").await?,
                 ));
             }
 
             Some("fecha") => {
                 fecha = Some(normalize_nullable(
-                    read_text(field, "Fecha inválida.").await?,
+                    read_text(&mut field, MAX_SHORT_TEXT_FIELD_BYTES, "Fecha inválida.").await?,
                 ));
             }
 
             Some("horario") => {
                 horario = Some(normalize_nullable(
-                    read_text(field, "Horario inválido.").await?,
+                    read_text(&mut field, MAX_SHORT_TEXT_FIELD_BYTES, "Horario inválido.").await?,
                 ));
             }
 
             Some("url") => {
                 url_was_sent = true;
 
-                url_value = normalize_nullable(read_text(field, "URL inválida.").await?);
+                url_value = normalize_nullable(
+                    read_text(&mut field, MAX_SHORT_TEXT_FIELD_BYTES, "URL inválida.").await?,
+                );
             }
 
             Some("url_titulo") => {
                 url_title_was_sent = true;
 
-                url_title_value =
-                    normalize_nullable(read_text(field, "Título del enlace inválido.").await?);
+                url_title_value = normalize_nullable(
+                    read_text(
+                        &mut field,
+                        MAX_SHORT_TEXT_FIELD_BYTES,
+                        "Título del enlace inválido.",
+                    )
+                    .await?,
+                );
             }
 
             Some("image") | Some("imagen") | Some("images") => {
-                if images.len() >= MAX_EVENT_IMAGES {
+                if avif_images.len() >= MAX_EVENT_IMAGES {
                     return Err(ApiError::BadRequest(format!(
                         "Un evento puede tener como máximo {MAX_EVENT_IMAGES} imágenes.",
                     )));
                 }
 
-                images.push(read_image(field).await?);
+                if media_permit.is_none() {
+                    media_permit = Some(state.acquire_media_slot().await?);
+                }
+
+                let image_index = avif_images.len();
+                let raw_image = read_image(&mut field).await?;
+                let avif = convert_image_blocking(raw_image, image_index).await?;
+                avif_images.push(avif);
             }
 
             _ => {}
         }
     }
+    drop(media_permit);
 
     let titulo = clean_required_patch(titulo, "El título no puede estar vacío.")?;
 
@@ -296,7 +352,7 @@ pub async fn patch_evento(
 
     let url_patch = build_url_patch(url_was_sent, url_value, url_title_was_sent, url_title_value)?;
 
-    let image_change = !images.is_empty();
+    let image_change = !avif_images.is_empty();
 
     if titulo.is_none()
         && descripcion.is_none()
@@ -309,8 +365,8 @@ pub async fn patch_evento(
         return Err(ApiError::BadRequest("No se enviaron cambios.".into()));
     }
 
-    let avif_images = if image_change {
-        Some(convert_images(images)?)
+    let new_image_count = if image_change {
+        Some(avif_images.len() as i64)
     } else {
         None
     };
@@ -321,27 +377,21 @@ pub async fn patch_evento(
      * but this prevents the database from pointing to images
      * that were never uploaded.
      */
-    if let Some(images) = avif_images.as_ref() {
-        for (index, image) in images.iter().enumerate() {
+    if image_change {
+        for (index, image) in avif_images.into_iter().enumerate() {
             let key = event_image_key(id, index);
 
-            state
-                .r2
-                .upload_avif(&key, image.clone())
-                .await
-                .map_err(|error| {
-                    eprintln!(
-                        "Could not upload replacement image \
+            state.r2.upload_avif(&key, image).await.map_err(|error| {
+                eprintln!(
+                    "Could not upload replacement image \
                          {} for event {}: {}",
-                        index, id, error,
-                    );
+                    index, id, error,
+                );
 
-                    ApiError::InternalServerError
-                })?;
+                ApiError::InternalServerError
+            })?;
         }
     }
-
-    let new_image_count = avif_images.as_ref().map(|images| images.len() as i64);
 
     let update = UpdateEvento {
         titulo,
@@ -359,9 +409,8 @@ pub async fn patch_evento(
      * If the replacement contains fewer images, remove the
      * old extra objects.
      */
-    if let Some(images) = avif_images {
-        let new_count = images.len();
-
+    if let Some(new_count) = new_image_count {
+        let new_count = new_count as usize;
         let old_count = current_event.cant_img as usize;
 
         if new_count < old_count {
@@ -500,54 +549,44 @@ pub async fn delete_evento(
 ========================================================== */
 
 async fn read_text(
-    field: axum::extract::multipart::Field<'_>,
+    field: &mut axum::extract::multipart::Field<'_>,
+    max_bytes: usize,
     error_message: &str,
 ) -> ApiResult<String> {
-    field
-        .text()
-        .await
-        .map_err(|_| ApiError::BadRequest(error_message.to_string()))
+    read_field_text_limited(field, max_bytes, error_message).await
 }
 
-async fn read_image(field: axum::extract::multipart::Field<'_>) -> ApiResult<Vec<u8>> {
-    let bytes = field
-        .bytes()
-        .await
-        .map_err(|_| ApiError::BadRequest("Imagen inválida.".into()))?;
-
-    if bytes.is_empty() {
-        return Err(ApiError::BadRequest("La imagen está vacía.".into()));
-    }
-
-    if bytes.len() > MAX_IMAGE_BYTES {
-        return Err(ApiError::BadRequest(
-            "Cada imagen puede pesar como máximo 12 MB.".into(),
-        ));
-    }
-
-    Ok(bytes.to_vec())
+async fn read_image(field: &mut axum::extract::multipart::Field<'_>) -> ApiResult<Vec<u8>> {
+    read_field_bytes_limited(
+        field,
+        MAX_IMAGE_BYTES,
+        "Imagen inválida.",
+        "La imagen está vacía.",
+        "Cada imagen puede pesar como máximo 12 MB.",
+    )
+    .await
 }
 
 /* ==========================================================
    IMAGE HELPERS
 ========================================================== */
 
-fn convert_images(images: Vec<Vec<u8>>) -> ApiResult<Vec<Vec<u8>>> {
-    images
-        .into_iter()
-        .enumerate()
-        .map(|(index, image)| {
-            utils::image::convert_to_avif(&image).map_err(|error| {
-                eprintln!(
-                    "Could not convert event image {} to \
-                     AVIF: {}",
-                    index, error,
-                );
+async fn convert_image_blocking(image: Vec<u8>, index: usize) -> ApiResult<Vec<u8>> {
+    tokio::task::spawn_blocking(move || utils::image::convert_to_avif(image))
+        .await
+        .map_err(|error| {
+            eprintln!("Event image task {} failed: {}", index, error);
+            ApiError::InternalServerError
+        })?
+        .map_err(|error| {
+            eprintln!(
+                "Could not convert event image {} to \
+                 AVIF: {}",
+                index, error,
+            );
 
-                ApiError::BadRequest(format!("No se pudo procesar la imagen {}.", index + 1,))
-            })
+            ApiError::BadRequest(format!("No se pudo procesar la imagen {}.", index + 1,))
         })
-        .collect()
 }
 
 fn event_image_key(evento_id: i64, image_index: usize) -> String {

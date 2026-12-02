@@ -17,3 +17,4 @@ Thumbs.db
 
 # Fly lo lee antes de preparar el contexto
 fly.toml
+fly.testing.toml

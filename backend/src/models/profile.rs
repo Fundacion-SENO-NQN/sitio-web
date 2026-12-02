@@ -99,9 +99,9 @@ pub fn validate_profile_settings(value: serde_json::Value) -> ApiResult<serde_js
         }
     }
 
-    let serialized = serde_json::to_string(&value).map_err(|_| ApiError::BadRequest(
-        "No se pudo procesar la configuración del perfil.".into(),
-    ))?;
+    let serialized = serde_json::to_string(&value).map_err(|_| {
+        ApiError::BadRequest("No se pudo procesar la configuración del perfil.".into())
+    })?;
 
     if serialized.len() > MAX_PROFILE_SETTINGS_BYTES {
         return Err(ApiError::BadRequest(

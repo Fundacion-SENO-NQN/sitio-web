@@ -6,7 +6,14 @@ use crate::{
         equipo::{ChangeOrderEquipo, Equipo, UpdateEquipo},
         history::{HistoryMethod, OrderSnapshotItem, order_snapshot, to_json, to_json_with_flag},
     },
-    repositories, utils,
+    repositories,
+    utils::{
+        self,
+        multipart::{
+            MAX_LONG_TEXT_FIELD_BYTES, MAX_SHORT_TEXT_FIELD_BYTES, read_field_bytes_limited,
+            read_field_text_limited,
+        },
+    },
 };
 use axum::{
     Json,
@@ -17,6 +24,8 @@ use std::{
     collections::{HashMap, HashSet},
     sync::Arc,
 };
+
+const MAX_MEMBER_IMAGE_BYTES: usize = 12 * 1024 * 1024;
 
 /* ==========================================================
    GET ALL
@@ -59,53 +68,84 @@ pub async fn create_equipo(
     let mut puesto = String::new();
     let mut descripcion = String::new();
 
-    let mut image: Option<Vec<u8>> = None;
+    let mut avif_image: Option<Vec<u8>> = None;
+    let mut media_permit = None;
 
-    while let Some(field) = multipart.next_field().await.map_err(|error| {
+    while let Some(mut field) = multipart.next_field().await.map_err(|error| {
         eprintln!("Invalid member multipart body: {error}",);
 
         ApiError::BadRequest("Cuerpo multiparte no válido".into())
     })? {
         match field.name() {
             Some("nombre") => {
-                nombre = field
-                    .text()
-                    .await
-                    .map_err(|_| ApiError::BadRequest("Nombre inválido".into()))?;
+                nombre = read_field_text_limited(
+                    &mut field,
+                    MAX_SHORT_TEXT_FIELD_BYTES,
+                    "Nombre inválido",
+                )
+                .await?;
             }
 
             Some("apellido") => {
-                apellido = field
-                    .text()
-                    .await
-                    .map_err(|_| ApiError::BadRequest("Apellido inválido".into()))?;
+                apellido = read_field_text_limited(
+                    &mut field,
+                    MAX_SHORT_TEXT_FIELD_BYTES,
+                    "Apellido inválido",
+                )
+                .await?;
             }
 
             Some("puesto") => {
-                puesto = field
-                    .text()
-                    .await
-                    .map_err(|_| ApiError::BadRequest("Puesto inválido".into()))?;
+                puesto = read_field_text_limited(
+                    &mut field,
+                    MAX_SHORT_TEXT_FIELD_BYTES,
+                    "Puesto inválido",
+                )
+                .await?;
             }
 
             Some("descripcion") => {
-                descripcion = field
-                    .text()
-                    .await
-                    .map_err(|_| ApiError::BadRequest("Descripción inválida".into()))?;
+                descripcion = read_field_text_limited(
+                    &mut field,
+                    MAX_LONG_TEXT_FIELD_BYTES,
+                    "Descripción inválida",
+                )
+                .await?;
             }
 
             Some("image") => {
-                let bytes = field
-                    .bytes()
-                    .await
-                    .map_err(|_| ApiError::BadRequest("Imagen inválida".into()))?;
-
-                if bytes.is_empty() {
-                    return Err(ApiError::BadRequest("La imagen está vacía".into()));
+                if avif_image.is_some() {
+                    return Err(ApiError::BadRequest(
+                        "Cada miembro admite una sola fotografía.".into(),
+                    ));
                 }
 
-                image = Some(bytes.to_vec());
+                if media_permit.is_none() {
+                    media_permit = Some(state.acquire_media_slot().await?);
+                }
+
+                let raw_bytes = read_field_bytes_limited(
+                    &mut field,
+                    MAX_MEMBER_IMAGE_BYTES,
+                    "Imagen inválida",
+                    "La imagen está vacía",
+                    "La fotografía supera el límite de 12 MB.",
+                )
+                .await?;
+
+                let converted =
+                    tokio::task::spawn_blocking(move || utils::image::convert_to_avif(raw_bytes))
+                        .await
+                        .map_err(|error| {
+                            eprintln!("Member image task failed: {error}");
+                            ApiError::InternalServerError
+                        })?
+                        .map_err(|error| {
+                            eprintln!("Could not convert member image to AVIF: {error}");
+                            ApiError::BadRequest("No se pudo procesar la imagen".into())
+                        })?;
+
+                avif_image = Some(converted);
             }
 
             /*
@@ -115,6 +155,7 @@ pub async fn create_equipo(
             _ => {}
         }
     }
+    drop(media_permit);
 
     let nombre = nombre.trim();
     let apellido = apellido.trim();
@@ -129,21 +170,8 @@ pub async fn create_equipo(
 
     validate_required_text(descripcion, "La descripción es requerida")?;
 
-    let image = image.ok_or_else(|| ApiError::BadRequest("La imagen es requerida".into()))?;
-
-    /*
-     * Convert the image before inserting the database row.
-     * This prevents creating a member when the uploaded
-     * image cannot be decoded.
-     */
-    let avif_image = utils::image::convert_to_avif(&image).map_err(|error| {
-        eprintln!(
-            "Could not convert member image to AVIF: \
-                     {error}",
-        );
-
-        ApiError::BadRequest("No se pudo procesar la imagen".into())
-    })?;
+    let avif_image =
+        avif_image.ok_or_else(|| ApiError::BadRequest("La imagen es requerida".into()))?;
 
     let member =
         repositories::equipo::create(&state.db, nombre, apellido, puesto, descripcion).await?;
@@ -212,9 +240,10 @@ pub async fn patch_equipo(
     let mut puesto: Option<String> = None;
     let mut descripcion: Option<String> = None;
 
-    let mut image: Option<Vec<u8>> = None;
+    let mut avif_image: Option<Vec<u8>> = None;
+    let mut media_permit = None;
 
-    while let Some(field) = multipart.next_field().await.map_err(|error| {
+    while let Some(mut field) = multipart.next_field().await.map_err(|error| {
         eprintln!("Invalid member multipart body: {error}",);
 
         ApiError::BadRequest("Cuerpo multiparte no válido".into())
@@ -222,51 +251,81 @@ pub async fn patch_equipo(
         match field.name() {
             Some("nombre") => {
                 nombre = Some(
-                    field
-                        .text()
-                        .await
-                        .map_err(|_| ApiError::BadRequest("Nombre inválido".into()))?,
+                    read_field_text_limited(
+                        &mut field,
+                        MAX_SHORT_TEXT_FIELD_BYTES,
+                        "Nombre inválido",
+                    )
+                    .await?,
                 );
             }
 
             Some("apellido") => {
                 apellido = Some(
-                    field
-                        .text()
-                        .await
-                        .map_err(|_| ApiError::BadRequest("Apellido inválido".into()))?,
+                    read_field_text_limited(
+                        &mut field,
+                        MAX_SHORT_TEXT_FIELD_BYTES,
+                        "Apellido inválido",
+                    )
+                    .await?,
                 );
             }
 
             Some("puesto") => {
                 puesto = Some(
-                    field
-                        .text()
-                        .await
-                        .map_err(|_| ApiError::BadRequest("Puesto inválido".into()))?,
+                    read_field_text_limited(
+                        &mut field,
+                        MAX_SHORT_TEXT_FIELD_BYTES,
+                        "Puesto inválido",
+                    )
+                    .await?,
                 );
             }
 
             Some("descripcion") => {
                 descripcion = Some(
-                    field
-                        .text()
-                        .await
-                        .map_err(|_| ApiError::BadRequest("Descripción inválida".into()))?,
+                    read_field_text_limited(
+                        &mut field,
+                        MAX_LONG_TEXT_FIELD_BYTES,
+                        "Descripción inválida",
+                    )
+                    .await?,
                 );
             }
 
             Some("image") => {
-                let bytes = field
-                    .bytes()
-                    .await
-                    .map_err(|_| ApiError::BadRequest("Imagen inválida".into()))?;
-
-                if bytes.is_empty() {
-                    return Err(ApiError::BadRequest("La imagen está vacía".into()));
+                if avif_image.is_some() {
+                    return Err(ApiError::BadRequest(
+                        "Cada miembro admite una sola fotografía.".into(),
+                    ));
                 }
 
-                image = Some(bytes.to_vec());
+                if media_permit.is_none() {
+                    media_permit = Some(state.acquire_media_slot().await?);
+                }
+
+                let raw_bytes = read_field_bytes_limited(
+                    &mut field,
+                    MAX_MEMBER_IMAGE_BYTES,
+                    "Imagen inválida",
+                    "La imagen está vacía",
+                    "La fotografía supera el límite de 12 MB.",
+                )
+                .await?;
+
+                let converted =
+                    tokio::task::spawn_blocking(move || utils::image::convert_to_avif(raw_bytes))
+                        .await
+                        .map_err(|error| {
+                            eprintln!("Member image task failed: {error}");
+                            ApiError::InternalServerError
+                        })?
+                        .map_err(|error| {
+                            eprintln!("Could not convert member image to AVIF: {error}");
+                            ApiError::BadRequest("No se pudo procesar la imagen".into())
+                        })?;
+
+                avif_image = Some(converted);
             }
 
             /*
@@ -276,6 +335,7 @@ pub async fn patch_equipo(
             _ => {}
         }
     }
+    drop(media_permit);
 
     let nombre = clean_optional_text(nombre, "El nombre no puede estar vacío")?;
 
@@ -289,27 +349,10 @@ pub async fn patch_equipo(
         && apellido.is_none()
         && puesto.is_none()
         && descripcion.is_none()
-        && image.is_none()
+        && avif_image.is_none()
     {
         return Err(ApiError::BadRequest("No se enviaron cambios".into()));
     }
-
-    /*
-     * Convert before changing the database, so a malformed
-     * image does not apply the textual changes.
-     */
-    let avif_image = match image {
-        Some(image) => Some(utils::image::convert_to_avif(&image).map_err(|error| {
-            eprintln!(
-                "Could not convert member image to \
-                         AVIF: {error}",
-            );
-
-            ApiError::BadRequest("No se pudo procesar la imagen".into())
-        })?),
-
-        None => None,
-    };
 
     let before_member = repositories::equipo::get_by_id(&state.db, id)
         .await?
@@ -401,7 +444,9 @@ pub async fn change_order_equipo(
         .filter(|member| new_orders.contains_key(&member.id))
         .map(|member| OrderSnapshotItem {
             id: member.id,
-            label: format!("{} {}", member.nombre, member.apellido).trim().to_string(),
+            label: format!("{} {}", member.nombre, member.apellido)
+                .trim()
+                .to_string(),
             orden: member.orden,
         })
         .collect();
@@ -410,7 +455,9 @@ pub async fn change_order_equipo(
         .filter_map(|member| {
             new_orders.get(&member.id).map(|&orden| OrderSnapshotItem {
                 id: member.id,
-                label: format!("{} {}", member.nombre, member.apellido).trim().to_string(),
+                label: format!("{} {}", member.nombre, member.apellido)
+                    .trim()
+                    .to_string(),
                 orden,
             })
         })

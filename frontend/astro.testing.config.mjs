@@ -2,6 +2,42 @@
 import { defineConfig } from 'astro/config'
 import sitemap from '@astrojs/sitemap'
 
+const DEFAULT_TESTING_API_URL = 'https://testing.api.fundacionseno.org'
+const DEFAULT_TESTING_IMG_URL = 'https://testing.media.fundacionseno.org'
+const PRODUCTION_HOSTS = new Set([
+  'sitio-web-fundacion-seno.fly.dev',
+  'api.fundacionseno.org',
+  'media.fundacionseno.org',
+  'pub-508ef05ca2d548c1b336a8b1f0f31c83.r2.dev',
+])
+
+function assertNotProductionUrl(name, rawUrl) {
+  if (!rawUrl) return
+  let host
+  try {
+    host = new URL(rawUrl).hostname.toLowerCase()
+  } catch {
+    throw new Error(`astro.testing.config.mjs: ${name} no es una URL válida (${rawUrl})`)
+  }
+  if (PRODUCTION_HOSTS.has(host)) {
+    throw new Error(
+      `astro.testing.config.mjs: ${name} apunta a producción (${host}). ` +
+        `Usá ${DEFAULT_TESTING_API_URL} / ${DEFAULT_TESTING_IMG_URL}.`
+    )
+  }
+}
+
+if (process.argv.includes('build')) {
+  assertNotProductionUrl('PUBLIC_API_URL', process.env.PUBLIC_API_URL)
+  assertNotProductionUrl('PUBLIC_IMG_URL', process.env.PUBLIC_IMG_URL)
+  if (!process.env.PUBLIC_API_URL) {
+    process.env.PUBLIC_API_URL = DEFAULT_TESTING_API_URL
+  }
+  if (!process.env.PUBLIC_IMG_URL) {
+    process.env.PUBLIC_IMG_URL = DEFAULT_TESTING_IMG_URL
+  }
+}
+
 export default defineConfig({
   site:
     process.env.TESTING_SITE_URL ||

@@ -16,7 +16,9 @@ use axum::{
     http::StatusCode,
 };
 use serde_json::{Value, json};
-use std::sync::Arc;
+use std::{sync::Arc, time::Duration};
+
+const USER_HASH_WAIT_TIMEOUT: Duration = Duration::from_secs(10);
 
 fn role_snapshot(role: &RoleWithServices) -> Value {
     json!({
@@ -59,7 +61,23 @@ pub async fn create_user(
 
     validate_password(&request.password)?;
 
-    let password_hash = auth::password::hash_password(&request.password)?;
+    let permit = state
+        .password_reset
+        .acquire_hash_slot(USER_HASH_WAIT_TIMEOUT)
+        .await
+        .ok_or_else(|| {
+            ApiError::ServiceUnavailable(
+                "Hay varias operaciones de contraseña en curso. Volvé a intentar en un momento."
+                    .into(),
+            )
+        })?;
+    let raw_password = request.password;
+    let password_hash = tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        auth::password::hash_password(&raw_password)
+    })
+    .await
+    .map_err(|_| ApiError::InternalServerError)??;
 
     let user = repositories::user::create(
         &state.db,
@@ -208,15 +226,31 @@ pub async fn patch_user_password(
     validate_password(&new_password)?;
 
     /*
-     * Evita guardar nuevamente la contraseña actual.
+     * Evita guardar nuevamente la contraseña actual y ejecuta Argon2
+     * fuera del executor async con concurrencia acotada.
      */
-    if auth::password::verify_password(&new_password, &user.password_hash) {
-        return Err(ApiError::BadRequest(
-            "La nueva contraseña debe ser diferente a la actual.".into(),
-        ));
-    }
-
-    let new_password_hash = auth::password::hash_password(&new_password)?;
+    let permit = state
+        .password_reset
+        .acquire_hash_slot(USER_HASH_WAIT_TIMEOUT)
+        .await
+        .ok_or_else(|| {
+            ApiError::ServiceUnavailable(
+                "Hay varias operaciones de contraseña en curso. Volvé a intentar en un momento."
+                    .into(),
+            )
+        })?;
+    let current_hash = user.password_hash.clone();
+    let new_password_hash = tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        if auth::password::verify_password(&new_password, &current_hash) {
+            return Err(ApiError::BadRequest(
+                "La nueva contraseña debe ser diferente a la actual.".into(),
+            ));
+        }
+        Ok(auth::password::hash_password(&new_password)?)
+    })
+    .await
+    .map_err(|_| ApiError::InternalServerError)??;
 
     repositories::user::change_password(&state.db, id, new_password_hash).await?;
 

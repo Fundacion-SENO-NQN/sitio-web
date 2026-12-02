@@ -1,7 +1,7 @@
 use aes_gcm::{Aes256Gcm, KeyInit, Nonce, aead::Aead};
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use reqwest::{Client, Url};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use sqlx::{PgPool, Row};
 use std::{env, time::Duration};
 use tokio::time::sleep;
@@ -14,9 +14,20 @@ pub struct InstagramService {
     app_secret: String,
     redirect_uri: String,
     return_uri: String,
+    graph_root: String,
     graph: String,
     public_image_url: String,
     key: [u8; 32],
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct InstagramMaintenanceOutcome {
+    pub token_checked: bool,
+    pub token_connected: bool,
+    pub token_refreshed: bool,
+    pub token_error: Option<String>,
+    pub temp_batches_scanned: usize,
+    pub temp_batches_cleaned: usize,
 }
 
 #[derive(Deserialize)]
@@ -74,13 +85,35 @@ impl InstagramService {
         {
             return Err("INSTAGRAM_API_VERSION inválida".into());
         }
+        let graph_root = match env::var("INSTAGRAM_GRAPH_BASE_URL")
+            .ok()
+            .map(|value| value.trim().trim_end_matches('/').to_owned())
+            .filter(|value| !value.is_empty())
+        {
+            Some(custom) => {
+                let parsed = Url::parse(&custom)
+                    .map_err(|_| "INSTAGRAM_GRAPH_BASE_URL no es una URL válida")?;
+                let local = matches!(parsed.host_str(), Some("localhost" | "127.0.0.1" | "[::1]"));
+                let is_official =
+                    parsed.scheme() == "https" && parsed.host_str() == Some("graph.instagram.com");
+                if !(is_official || (parsed.scheme() == "http" && local)) {
+                    return Err(
+                        "INSTAGRAM_GRAPH_BASE_URL solo admite https://graph.instagram.com o http://localhost"
+                            .into(),
+                    );
+                }
+                custom
+            }
+            None => "https://graph.instagram.com".to_owned(),
+        };
         Ok(Self {
             client: Client::builder().timeout(Duration::from_secs(30)).build()?,
             app_id: env::var("INSTAGRAM_APP_ID")?,
             app_secret: env::var("INSTAGRAM_APP_SECRET")?,
             redirect_uri,
             return_uri,
-            graph: format!("https://graph.instagram.com/{version}"),
+            graph: format!("{graph_root}/{version}"),
+            graph_root,
             public_image_url,
             key,
         })
@@ -143,7 +176,7 @@ impl InstagramService {
             .map_err(|e| format!("respuesta inválida para el token corto: {e}"))?;
         let response = self
             .client
-            .get("https://graph.instagram.com/access_token")
+            .get(format!("{}/access_token", self.graph_root))
             .query(&[
                 ("grant_type", "ig_exchange_token"),
                 ("client_secret", self.app_secret.as_str()),
@@ -232,7 +265,7 @@ impl InstagramService {
         if connection.expires_at < now + ChronoDuration::days(7) {
             let response = self
                 .client
-                .get("https://graph.instagram.com/refresh_access_token")
+                .get(format!("{}/refresh_access_token", self.graph_root))
                 .query(&[
                     ("grant_type", "ig_refresh_token"),
                     ("access_token", connection.token.as_str()),
@@ -395,6 +428,82 @@ impl InstagramService {
             comments_warning,
         })
     }
+
+    /// Runs idempotent Instagram maintenance:
+    /// 1. Refreshes the long-lived token if it expires within 7 days.
+    /// 2. Deletes expired temporary R2 JPEGs (>48h old) and marks rows cleaned.
+    pub async fn run_maintenance(
+        &self,
+        db: &PgPool,
+        r2: &crate::utils::r2::R2Storage,
+    ) -> InstagramMaintenanceOutcome {
+        let before_expires: Option<DateTime<Utc>> = sqlx::query_scalar(
+            "SELECT expires_at FROM social_connections WHERE platform = 'instagram'",
+        )
+        .fetch_optional(db)
+        .await
+        .ok()
+        .flatten();
+
+        let (token_connected, token_refreshed, token_error) = match self.connection(db).await {
+            Ok(Some(conn)) => {
+                let refreshed = before_expires.is_some_and(|prev| conn.expires_at > prev);
+                (true, refreshed, None)
+            }
+            Ok(None) => (false, false, None),
+            Err(error) => {
+                eprintln!("Instagram token refresh check failed: {error}");
+                (false, false, Some(error))
+            }
+        };
+
+        // Containers expire; a two-day grace period covers ambiguous Meta responses.
+        let old_ids = sqlx::query_scalar::<_, Uuid>(
+            "SELECT request_id
+             FROM instagram_publications
+             WHERE temp_cleaned_at IS NULL
+               AND created_at < now() - interval '48 hours'
+             LIMIT 100",
+        )
+        .fetch_all(db)
+        .await;
+
+        let mut temp_batches_scanned = 0usize;
+        let mut temp_batches_cleaned = 0usize;
+
+        if let Ok(old_ids) = old_ids {
+            temp_batches_scanned = old_ids.len();
+            for id in old_ids {
+                let keys: Vec<String> = (0..10)
+                    .map(|index| format!("instagram-temp/{id}/{index}.jpg"))
+                    .collect();
+                if r2.delete_objects(&keys).await.is_ok() {
+                    let updated = sqlx::query(
+                        "UPDATE instagram_publications
+                         SET temp_cleaned_at = now(),
+                             status = CASE WHEN status = 'processing' THEN 'unknown' ELSE status END
+                         WHERE request_id = $1
+                           AND temp_cleaned_at IS NULL",
+                    )
+                    .bind(id)
+                    .execute(db)
+                    .await;
+                    if updated.is_ok() {
+                        temp_batches_cleaned += 1;
+                    }
+                }
+            }
+        }
+
+        InstagramMaintenanceOutcome {
+            token_checked: true,
+            token_connected,
+            token_refreshed,
+            token_error,
+            temp_batches_scanned,
+            temp_batches_cleaned,
+        }
+    }
 }
 
 #[cfg(test)]
@@ -408,6 +517,7 @@ mod tests {
             app_secret: "dummy_app_secret".into(),
             redirect_uri: "https://example.com/redirect".into(),
             return_uri: "https://example.com/return".into(),
+            graph_root: "https://graph.instagram.com".into(),
             graph: "https://graph.instagram.com/v26.0".into(),
             public_image_url: "https://images.example.com".into(),
             key: [0; 32],

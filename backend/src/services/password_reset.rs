@@ -20,14 +20,29 @@ pub struct PasswordResetService {
 
 impl PasswordResetService {
     pub fn from_env() -> Result<Self, String> {
-        Self::new(std::env::var("PASSWORD_RESET_URL").ok().as_deref())
+        let hash_concurrency = std::env::var("ARGON2_MAX_CONCURRENCY")
+            .ok()
+            .and_then(|value| value.parse::<usize>().ok())
+            .map(|value| value.clamp(1, 4))
+            .unwrap_or(2);
+        Self::new_with_hash_concurrency(
+            std::env::var("PASSWORD_RESET_URL").ok().as_deref(),
+            hash_concurrency,
+        )
     }
 
     pub fn new(value: Option<&str>) -> Result<Self, String> {
+        Self::new_with_hash_concurrency(value, 2)
+    }
+
+    fn new_with_hash_concurrency(
+        value: Option<&str>,
+        hash_concurrency: usize,
+    ) -> Result<Self, String> {
         Ok(Self {
             reset_url: value.map(validate_url).transpose()?,
             email_slots: Arc::new(Semaphore::new(4)),
-            hash_slots: Arc::new(Semaphore::new(2)),
+            hash_slots: Arc::new(Semaphore::new(hash_concurrency)),
             requests: Mutex::new(VecDeque::new()),
         })
     }
@@ -61,6 +76,13 @@ impl PasswordResetService {
 
     pub fn hash_slot(&self) -> Option<OwnedSemaphorePermit> {
         self.hash_slots.clone().try_acquire_owned().ok()
+    }
+
+    pub async fn acquire_hash_slot(&self, timeout: Duration) -> Option<OwnedSemaphorePermit> {
+        tokio::time::timeout(timeout, self.hash_slots.clone().acquire_owned())
+            .await
+            .ok()
+            .and_then(Result::ok)
     }
 
     pub fn link(&self, token: &str) -> Option<String> {
