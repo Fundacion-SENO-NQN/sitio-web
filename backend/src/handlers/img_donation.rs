@@ -12,11 +12,17 @@ use crate::{
     error::api_error::{ApiError, ApiResult},
     models::history::HistoryMethod,
     repositories,
-    utils::image::convert_to_avif,
+    utils::{
+        image::convert_to_avif,
+        multipart::{
+            MAX_SHORT_TEXT_FIELD_BYTES, read_field_bytes_limited, read_field_text_limited,
+        },
+    },
 };
 use serde_json::{Value, json};
 
 const MAX_DONATION_IMAGE_SIZE: usize = 12 * 1024 * 1024;
+const MAX_DONATION_BATCH_IMAGES: usize = 10;
 
 pub async fn upload_donation_image(
     AuthUser(user): AuthUser,
@@ -25,27 +31,7 @@ pub async fn upload_donation_image(
 ) -> ApiResult<StatusCode> {
     let service_id = user.require_service(UPLOAD_IMG_DONATION)?;
 
-    let image = extract_donation_image(&mut multipart).await?;
-
-    /*
-     * Image decoding and AVIF encoding are synchronous and
-     * CPU-intensive, so they must not run directly on a
-     * Tokio async worker.
-     */
-    let converted_image = tokio::task::spawn_blocking(move || convert_to_avif(&image))
-        .await
-        .map_err(|error| {
-            eprintln!("Donation image conversion task failed: {error}");
-
-            ApiError::InternalServerError
-        })?
-        .map_err(|error| {
-            eprintln!("Could not convert donation image to AVIF: {error}");
-
-            ApiError::BadRequest(
-                "La imagen no pudo ser procesada. Verificá que sea JPG, PNG, WebP o AVIF.".into(),
-            )
-        })?;
+    let converted_image = extract_and_convert_donation_image(&state, &mut multipart).await?;
 
     let mut transaction = state.db.begin().await?;
 
@@ -114,10 +100,14 @@ pub async fn upload_donation_image(
    MULTIPART
 ========================================================== */
 
-async fn extract_donation_image(multipart: &mut Multipart) -> ApiResult<Vec<u8>> {
-    let mut image: Option<Vec<u8>> = None;
+async fn extract_and_convert_donation_image(
+    state: &AppState,
+    multipart: &mut Multipart,
+) -> ApiResult<Vec<u8>> {
+    let mut converted_image: Option<Vec<u8>> = None;
+    let mut media_permit = None;
 
-    while let Some(field) = multipart.next_field().await.map_err(|error| {
+    while let Some(mut field) = multipart.next_field().await.map_err(|error| {
         eprintln!("Invalid donation-image multipart body: {error}");
 
         ApiError::BadRequest("El cuerpo multiparte no es válido.".into())
@@ -126,34 +116,50 @@ async fn extract_donation_image(multipart: &mut Multipart) -> ApiResult<Vec<u8>>
             continue;
         }
 
-        if image.is_some() {
+        if converted_image.is_some() {
             return Err(ApiError::BadRequest(
                 "Cada petición admite una sola imagen.".into(),
             ));
         }
 
-        let filename = field.file_name().unwrap_or("imagen").to_owned();
-
-        let bytes = field.bytes().await.map_err(|error| {
-            eprintln!("Could not read donation image {filename}: {error}");
-
-            ApiError::BadRequest("No se pudo leer la imagen enviada.".into())
-        })?;
-
-        if bytes.is_empty() {
-            return Err(ApiError::BadRequest("La imagen está vacía.".into()));
+        if media_permit.is_none() {
+            media_permit = Some(state.acquire_media_slot().await?);
         }
 
-        if bytes.len() > MAX_DONATION_IMAGE_SIZE {
-            return Err(ApiError::BadRequest(
-                "La imagen supera el límite de 12 MB.".into(),
-            ));
-        }
+        let raw_bytes = read_field_bytes_limited(
+            &mut field,
+            MAX_DONATION_IMAGE_SIZE,
+            "No se pudo leer la imagen enviada.",
+            "La imagen está vacía.",
+            "La imagen supera el límite de 12 MB.",
+        )
+        .await?;
 
-        image = Some(bytes.to_vec());
+        /*
+         * Image decoding and AVIF encoding are synchronous and
+         * CPU-intensive, so they run on a blocking thread under
+         * bounded media concurrency.
+         */
+        let avif = tokio::task::spawn_blocking(move || convert_to_avif(raw_bytes))
+            .await
+            .map_err(|error| {
+                eprintln!("Donation image conversion task failed: {error}");
+
+                ApiError::InternalServerError
+            })?
+            .map_err(|error| {
+                eprintln!("Could not convert donation image to AVIF: {error}");
+
+                ApiError::BadRequest(
+                    "La imagen no pudo ser procesada. Verificá que sea JPG, PNG, WebP o AVIF."
+                        .into(),
+                )
+            })?;
+
+        converted_image = Some(avif);
     }
 
-    image.ok_or_else(|| {
+    converted_image.ok_or_else(|| {
         ApiError::BadRequest("No se proporcionó ninguna imagen en el campo \"image\".".into())
     })
 }
@@ -176,29 +182,41 @@ pub async fn upload_donation_batch(
     use uuid::Uuid;
 
     let service_id = user.require_service(UPLOAD_IMG_DONATION)?;
-    let mut files: Vec<Vec<u8>> = Vec::new();
+    let mut avif_images: Vec<Vec<u8>> = Vec::new();
+    let mut media_permit = None;
     let mut title = String::new();
     let mut description = String::new();
     let mut publish = false;
     let mut comments = true;
     let mut request_id = None;
-    while let Some(field) = multipart
+    while let Some(mut field) = multipart
         .next_field()
         .await
         .map_err(|_| ApiError::BadRequest("Multipart inválido".into()))?
     {
         let name = field.name().unwrap_or("").to_string();
         if name == "images" {
-            let bytes = field
-                .bytes()
-                .await
-                .map_err(|_| ApiError::BadRequest("Imagen inválida".into()))?;
-            if bytes.is_empty() || bytes.len() > MAX_DONATION_IMAGE_SIZE || files.len() >= 10 {
+            if avif_images.len() >= MAX_DONATION_BATCH_IMAGES {
                 return Err(ApiError::BadRequest(
                     "Se admiten entre 1 y 10 imágenes de hasta 12 MB".into(),
                 ));
             }
-            files.push(bytes.to_vec());
+            if media_permit.is_none() {
+                media_permit = Some(state.acquire_media_slot().await?);
+            }
+            let raw_bytes = read_field_bytes_limited(
+                &mut field,
+                MAX_DONATION_IMAGE_SIZE,
+                "Imagen inválida",
+                "Se admiten entre 1 y 10 imágenes de hasta 12 MB",
+                "Se admiten entre 1 y 10 imágenes de hasta 12 MB",
+            )
+            .await?;
+            let avif = tokio::task::spawn_blocking(move || convert_to_avif(raw_bytes))
+                .await
+                .map_err(|_| ApiError::InternalServerError)?
+                .map_err(|_| ApiError::BadRequest("Una imagen no se pudo procesar".into()))?;
+            avif_images.push(avif);
         } else if [
             "title",
             "description",
@@ -208,10 +226,12 @@ pub async fn upload_donation_batch(
         ]
         .contains(&name.as_str())
         {
-            let value = field
-                .text()
-                .await
-                .map_err(|_| ApiError::BadRequest("Campo de texto inválido".into()))?;
+            let value = read_field_text_limited(
+                &mut field,
+                MAX_SHORT_TEXT_FIELD_BYTES,
+                "Campo de texto inválido",
+            )
+            .await?;
             match name.as_str() {
                 "title" => title = value,
                 "description" => description = value,
@@ -222,7 +242,7 @@ pub async fn upload_donation_batch(
             }
         }
     }
-    if files.is_empty() || title.chars().count() > 120 || description.chars().count() > 1200 {
+    if avif_images.is_empty() || title.chars().count() > 120 || description.chars().count() > 1200 {
         return Err(ApiError::BadRequest(
             "Revisá las imágenes, el título y la descripción".into(),
         ));
@@ -248,23 +268,24 @@ pub async fn upload_donation_batch(
         ));
     }
 
-    // Validate and convert everything before replacing a slot on the public website.
-    let mut converted = Vec::with_capacity(files.len());
-    for file in files {
-        let item = tokio::task::spawn_blocking(move || {
-            let avif = convert_to_avif(&file)?;
-            let jpeg = if publish {
-                Some(convert_to_instagram_jpeg(&file)?)
-            } else {
-                None
-            };
-            Ok::<_, image::ImageError>((avif, jpeg))
-        })
-        .await
-        .map_err(|_| ApiError::InternalServerError)?
-        .map_err(|_| ApiError::BadRequest("Una imagen no se pudo procesar".into()))?;
-        converted.push(item);
+    // Validate and prepare every image (AVIF + Instagram JPEG when publishing)
+    // before registering request_id or replacing any public slot.
+    let mut converted: Vec<(Vec<u8>, Option<Vec<u8>>)> = Vec::with_capacity(avif_images.len());
+    for avif in avif_images {
+        if publish {
+            let (avif, jpeg) = tokio::task::spawn_blocking(move || {
+                let jpeg = convert_to_instagram_jpeg(&avif)?;
+                Ok::<_, image::ImageError>((avif, jpeg))
+            })
+            .await
+            .map_err(|_| ApiError::InternalServerError)?
+            .map_err(|_| ApiError::BadRequest("Una imagen no se pudo procesar".into()))?;
+            converted.push((avif, Some(jpeg)));
+        } else {
+            converted.push((avif, None));
+        }
     }
+    drop(media_permit);
     let inserted = sqlx::query("INSERT INTO instagram_publications (request_id, status) VALUES ($1, 'processing') ON CONFLICT DO NOTHING")
         .bind(request_id).execute(&state.db).await?;
     if inserted.rows_affected() == 0 {
@@ -366,13 +387,13 @@ pub async fn upload_donation_batch(
             Ok(outcome) => {
                 let _ = sqlx::query("UPDATE instagram_publications SET status='published', website_count=$2, media_id=$3, updated_at=now() WHERE request_id=$1")
                     .bind(request_id).bind(count as i32).bind(&outcome.id).execute(&state.db).await;
-                let mut deleted = true;
-                for key in temporary {
-                    if let Err(error) = state.r2.delete_object(&key).await {
-                        deleted = false;
+                let deleted = match state.r2.delete_objects(&temporary).await {
+                    Ok(()) => true,
+                    Err(error) => {
                         eprintln!("Temporary Instagram image cleanup failed: {error}");
+                        false
                     }
-                }
+                };
                 if deleted {
                     let _ = sqlx::query("UPDATE instagram_publications SET temp_cleaned_at=now() WHERE request_id=$1").bind(request_id).execute(&state.db).await;
                 }
@@ -399,7 +420,7 @@ pub async fn upload_donation_batch(
             }
         }
     } else {
-        let _ = sqlx::query("UPDATE instagram_publications SET status='published', website_count=$2, updated_at=now() WHERE request_id=$1")
+        let _ = sqlx::query("UPDATE instagram_publications SET status='published', website_count=$2, temp_cleaned_at=now(), updated_at=now() WHERE request_id=$1")
             .bind(request_id).bind(count as i32).execute(&state.db).await;
         BatchResult {
             website_uploaded: count,

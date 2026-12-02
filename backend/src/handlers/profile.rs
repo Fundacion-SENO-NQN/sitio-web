@@ -86,9 +86,10 @@ pub async fn change_password(
     repositories::profile::change_password(&state.db, &current, &new_hash).await?;
     // Delivery is best effort and never changes the result of a confirmed update.
     if let Some(permit) = state.password_reset.email_slot() {
-        tokio::spawn(async move {
+        let task_state = state.clone();
+        state.background_tasks.spawn(async move {
             let _permit = permit;
-            if state
+            if task_state
                 .email
                 .send_password_changed(&current.email)
                 .await

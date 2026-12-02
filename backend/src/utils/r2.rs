@@ -1,12 +1,14 @@
 use aws_config::BehaviorVersion;
 use aws_sdk_s3::{
     Client,
-    config::{Credentials, Region},
+    config::{Builder as S3ConfigBuilder, Credentials, Region},
     primitives::ByteStream,
 };
 use std::env;
 
 pub type R2Result<T> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
+
+const MAX_GET_OBJECT_BYTES: usize = 15 * 1024 * 1024;
 
 #[derive(Clone)]
 pub struct R2Storage {
@@ -17,14 +19,25 @@ pub struct R2Storage {
 impl R2Storage {
     pub async fn from_env() -> R2Result<Self> {
         let account_id = env::var("R2_ACCOUNT_ID")?;
-
         let access_key_id = env::var("R2_ACCESS_KEY_ID")?;
-
         let secret_access_key = env::var("R2_SECRET_ACCESS_KEY")?;
-
         let bucket = env::var("R2_BUCKET")?;
 
-        let endpoint = format!("https://{account_id}.r2.cloudflarestorage.com");
+        let custom_endpoint = env::var("R2_ENDPOINT_URL")
+            .ok()
+            .map(|value| value.trim().to_owned())
+            .filter(|value| !value.is_empty());
+
+        let (endpoint, force_path_style) = match custom_endpoint {
+            Some(url) => {
+                let path_style = url.starts_with("http://");
+                (url, path_style)
+            }
+            None => (
+                format!("https://{account_id}.r2.cloudflarestorage.com"),
+                false,
+            ),
+        };
 
         let credentials = Credentials::new(
             access_key_id,
@@ -41,7 +54,11 @@ impl R2Storage {
             .load()
             .await;
 
-        let client = Client::new(&sdk_config);
+        let s3_config = S3ConfigBuilder::from(&sdk_config)
+            .force_path_style(force_path_style)
+            .build();
+
+        let client = Client::from_conf(s3_config);
 
         Ok(Self { client, bucket })
     }
@@ -66,7 +83,7 @@ impl R2Storage {
     }
 
     pub async fn get_object(&self, key: &str) -> R2Result<Vec<u8>> {
-        let response = self
+        let mut response = self
             .client
             .get_object()
             .bucket(&self.bucket)
@@ -74,18 +91,24 @@ impl R2Storage {
             .send()
             .await?;
 
-        // Enforce a 15MB limit at content-length level if provided
-        if let Some(content_length) = response.content_length() {
-            if content_length > 15 * 1024 * 1024 {
-                return Err("File size exceeds 15MB limit".into());
-            }
+        if let Some(content_length) = response.content_length()
+            && content_length as usize > MAX_GET_OBJECT_BYTES
+        {
+            return Err("File size exceeds 15MB limit".into());
         }
 
-        let body = response.body.collect().await?;
-        let bytes = body.into_bytes().to_vec();
+        let initial_cap = response
+            .content_length()
+            .and_then(|len| usize::try_from(len).ok())
+            .map(|len| len.min(64 * 1024))
+            .unwrap_or(0);
+        let mut bytes = Vec::with_capacity(initial_cap);
 
-        if bytes.len() > 15 * 1024 * 1024 {
-            return Err("File size exceeds 15MB limit".into());
+        while let Some(chunk) = response.body.try_next().await? {
+            if bytes.len().saturating_add(chunk.len()) > MAX_GET_OBJECT_BYTES {
+                return Err("File size exceeds 15MB limit".into());
+            }
+            bytes.extend_from_slice(&chunk);
         }
 
         Ok(bytes)

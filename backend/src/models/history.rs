@@ -309,8 +309,8 @@ mod tests {
             name: &'static str,
         }
 
-        let flagged = to_json_with_flag(&Dummy { id: 1, name: "A" }, "imagen_actualizada", true)
-            .unwrap();
+        let flagged =
+            to_json_with_flag(&Dummy { id: 1, name: "A" }, "imagen_actualizada", true).unwrap();
         assert_eq!(flagged["imagen_actualizada"], Value::Bool(true));
 
         let unflagged =

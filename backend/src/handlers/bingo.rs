@@ -7,6 +7,7 @@ use crate::{
         history::{HistoryMethod, to_json},
     },
     repositories,
+    utils::multipart::{MAX_SHORT_TEXT_FIELD_BYTES, read_field_text_limited},
 };
 use axum::{
     Json,
@@ -386,13 +387,10 @@ pub async fn delete_bingo(
 ========================================================= */
 
 async fn read_text(
-    field: axum::extract::multipart::Field<'_>,
+    mut field: axum::extract::multipart::Field<'_>,
     error_message: &str,
 ) -> ApiResult<String> {
-    field
-        .text()
-        .await
-        .map_err(|_| ApiError::BadRequest(error_message.to_string()))
+    read_field_text_limited(&mut field, MAX_SHORT_TEXT_FIELD_BYTES, error_message).await
 }
 
 fn validate_required_text(value: &str, message: &str) -> ApiResult<String> {
@@ -422,11 +420,7 @@ fn clean_optional_text(value: Option<String>, empty_message: &str) -> ApiResult<
 fn normalize_nullable(value: String) -> Option<String> {
     let value = value.trim().to_string();
 
-    if value.is_empty() {
-        None
-    } else {
-        Some(value)
-    }
+    if value.is_empty() { None } else { Some(value) }
 }
 
 fn parse_i16(raw: &str, error_message: &str) -> ApiResult<i16> {

@@ -68,7 +68,10 @@ COPY --from=builder \
     /app/target/release/backend \
     /usr/local/bin/backend
 
-ENV PORT=8080
+ENV PORT=8080 \
+    MALLOC_ARENA_MAX=2 \
+    MALLOC_MMAP_THRESHOLD_=131072 \
+    MALLOC_TRIM_THRESHOLD_=131072
 
 EXPOSE 8080
 

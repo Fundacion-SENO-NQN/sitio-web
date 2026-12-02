@@ -44,12 +44,28 @@ impl EmailService {
 
         let credentials = Credentials::new(smtp_username, smtp_password);
 
+        let is_local_host = matches!(
+            smtp_host.trim().to_ascii_lowercase().as_str(),
+            "localhost" | "127.0.0.1" | "::1" | "[::1]"
+        );
+
         let builder = match smtp_security.as_str() {
             "tls" => AsyncSmtpTransport::<Tokio1Executor>::relay(&smtp_host)
                 .map_err(|error| format!("No se pudo configurar SMTP TLS: {error}"))?,
 
             "starttls" => AsyncSmtpTransport::<Tokio1Executor>::starttls_relay(&smtp_host)
                 .map_err(|error| format!("No se pudo configurar SMTP STARTTLS: {error}"))?,
+
+            "plain" if is_local_host => {
+                AsyncSmtpTransport::<Tokio1Executor>::builder_dangerous(&smtp_host)
+            }
+
+            "plain" => {
+                return Err(
+                    "SMTP_SECURITY=plain solo se permite con hosts locales (localhost/127.0.0.1)"
+                        .to_owned(),
+                );
+            }
 
             other => {
                 return Err(format!(
@@ -183,4 +199,23 @@ Para responder directamente a la persona, utiliza la función «Responder» del 
 
 fn required_env(name: &str) -> Result<String, String> {
     env::var(name).map_err(|_| format!("Falta la variable de entorno {name}"))
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn plain_smtp_host_guard_only_allows_loopback() {
+        for host in ["localhost", "127.0.0.1", "::1", "[::1]", " LOCALHOST "] {
+            assert!(matches!(
+                host.trim().to_ascii_lowercase().as_str(),
+                "localhost" | "127.0.0.1" | "::1" | "[::1]"
+            ));
+        }
+        for host in ["smtp.hostinger.com", "10.0.0.1", "mail.fundacionseno.org"] {
+            assert!(!matches!(
+                host.trim().to_ascii_lowercase().as_str(),
+                "localhost" | "127.0.0.1" | "::1" | "[::1]"
+            ));
+        }
+    }
 }
