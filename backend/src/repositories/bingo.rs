@@ -1,5 +1,5 @@
 use crate::{
-    error::api_error::{ApiError, ApiResult},
+    error::{ApiError, ApiResult},
     models::bingo::{Bingo, CreateBingo, UpdateBingo},
     repositories::{
         base::{self, Ordenamiento},

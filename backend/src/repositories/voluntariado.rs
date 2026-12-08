@@ -21,7 +21,7 @@ pub async fn create(
     let sql = base::sql_insertar_retornando(
         &SOLICITUDES_VOLUNTARIADO,
         COLUMNAS_SOLICITUD_INSERT,
-        &["id", "created_at"],
+        &["id"],
     )?;
 
     sqlx::query_as::<_, SolicitudVoluntariadoCreada>(AssertSqlSafe(sql))

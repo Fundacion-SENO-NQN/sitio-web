@@ -1,8 +1,7 @@
-use crate::error::api_error::{ApiError, ApiResult};
+use super::user::UserResponse;
+use crate::error::{ApiError, ApiResult};
 use serde::{Deserialize, Serialize};
 use validator::ValidateEmail;
-
-use super::user::UserResponse;
 
 // No id, role, active flag, hash or session version can be supplied by the client.
 #[derive(Deserialize)]

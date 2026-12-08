@@ -1,14 +1,14 @@
-use crate::{AppState, handlers::profile};
-use axum::http::{HeaderValue, header::CACHE_CONTROL};
+use crate::{handlers::profile, state::AppState};
 use axum::{
     Router,
     extract::DefaultBodyLimit,
+    http::{HeaderValue, header::CACHE_CONTROL},
     routing::{get, patch},
 };
 use std::sync::Arc;
 use tower_http::set_header::SetResponseHeaderLayer;
 
-pub fn routes() -> Router<Arc<AppState>> {
+pub(crate) fn routes() -> Router<Arc<AppState>> {
     Router::new()
         .route("/profile", get(profile::get).patch(profile::update))
         .route("/profile/permissions", get(profile::permissions))

@@ -1,19 +1,46 @@
-pub mod auth;
-pub mod bingo;
-pub mod equipo;
-pub mod evento;
-pub mod health;
-pub mod history;
-pub mod img_donation;
-pub mod instagram;
-pub mod logro;
-pub mod logro_fav;
-pub mod maintenance;
-pub mod metodo_donacion;
-pub mod noticia;
-pub mod profile;
-pub mod roles;
-pub mod service;
-pub mod user;
-pub mod voluntariado;
-// pub mod whatsapp;
+use crate::state::AppState;
+use axum::Router;
+use std::sync::Arc;
+
+mod auth;
+mod bingo;
+mod equipo;
+mod evento;
+mod health;
+mod history;
+mod img_donation;
+mod instagram;
+mod logro;
+mod logro_fav;
+mod maintenance;
+mod metodo_donacion;
+mod noticia;
+mod profile;
+mod roles;
+mod service;
+mod user;
+mod voluntariado;
+// mod whatsapp;
+
+pub(crate) fn router() -> Router<Arc<AppState>> {
+    Router::new()
+        .merge(bingo::routes())
+        .merge(voluntariado::routes())
+        .merge(equipo::routes())
+        .merge(logro::routes())
+        .merge(logro_fav::routes())
+        .merge(img_donation::routes())
+        .merge(instagram::routes())
+        .merge(maintenance::routes())
+        // .merge(whatsapp::routes())
+        .merge(auth::routes())
+        .merge(profile::routes())
+        .merge(user::routes())
+        .merge(roles::routes())
+        .merge(service::routes())
+        .merge(metodo_donacion::routes())
+        .merge(evento::routes())
+        .merge(health::routes())
+        .merge(history::routes())
+        .merge(noticia::routes())
+}

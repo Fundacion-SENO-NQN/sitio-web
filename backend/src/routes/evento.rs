@@ -1,13 +1,15 @@
-use crate::{AppState, Arc, Router, handlers::evento};
+use crate::{handlers::evento, state::AppState};
 use axum::{
+    Router,
     extract::DefaultBodyLimit,
     handler::Handler,
     routing::{get, put},
 };
+use std::sync::Arc;
 
 const MAX_EVENTO_BODY: usize = 122 * 1024 * 1024;
 
-pub fn routes() -> Router<Arc<AppState>> {
+pub(crate) fn routes() -> Router<Arc<AppState>> {
     Router::new()
         .route("/eventos/order", put(evento::change_order_eventos))
         .route(

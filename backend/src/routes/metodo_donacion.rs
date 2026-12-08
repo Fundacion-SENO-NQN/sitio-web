@@ -1,10 +1,10 @@
-use crate::{AppState, Arc, Router, handlers::metodo_donacion};
-
-use axum::{extract::DefaultBodyLimit, routing::get};
+use crate::{handlers::metodo_donacion, state::AppState};
+use axum::{Router, extract::DefaultBodyLimit, routing::get};
+use std::sync::Arc;
 
 const MAX_REQUEST_SIZE: usize = 1024 * 1024;
 
-pub fn routes() -> Router<Arc<AppState>> {
+pub(crate) fn routes() -> Router<Arc<AppState>> {
     Router::new()
         .route(
             "/metodos_donacion",

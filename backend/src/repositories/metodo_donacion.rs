@@ -1,5 +1,5 @@
 use crate::{
-    error::api_error::{ApiError, ApiResult},
+    error::{ApiError, ApiResult},
     models::metodo_donacion::{
         CreateMetodoDonacionRequest, InformacionDonacion, MetodoDonacion, MetodoDonacionResponse,
         PatchInformacionDonacionRequest, PatchMetodoDonacionRequest,

@@ -1,34 +1,29 @@
+use crate::config::{optional_trimmed_env, required_env};
 use aws_config::BehaviorVersion;
 use aws_sdk_s3::{
     Client,
     config::{Builder as S3ConfigBuilder, Credentials, Region},
     primitives::ByteStream,
 };
-use std::env;
 
-pub type R2Result<T> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
+pub(crate) type R2Result<T> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
 
 const MAX_GET_OBJECT_BYTES: usize = 15 * 1024 * 1024;
 
 #[derive(Clone)]
-pub struct R2Storage {
+pub(crate) struct R2Storage {
     client: Client,
     bucket: String,
 }
 
 impl R2Storage {
-    pub async fn from_env() -> R2Result<Self> {
-        let account_id = env::var("R2_ACCOUNT_ID")?;
-        let access_key_id = env::var("R2_ACCESS_KEY_ID")?;
-        let secret_access_key = env::var("R2_SECRET_ACCESS_KEY")?;
-        let bucket = env::var("R2_BUCKET")?;
+    pub(crate) async fn from_env() -> R2Result<Self> {
+        let account_id = required_env("R2_ACCOUNT_ID")?;
+        let access_key_id = required_env("R2_ACCESS_KEY_ID")?;
+        let secret_access_key = required_env("R2_SECRET_ACCESS_KEY")?;
+        let bucket = required_env("R2_BUCKET")?;
 
-        let custom_endpoint = env::var("R2_ENDPOINT_URL")
-            .ok()
-            .map(|value| value.trim().to_owned())
-            .filter(|value| !value.is_empty());
-
-        let (endpoint, force_path_style) = match custom_endpoint {
+        let (endpoint, force_path_style) = match optional_trimmed_env("R2_ENDPOINT_URL") {
             Some(url) => {
                 let path_style = url.starts_with("http://");
                 (url, path_style)
@@ -63,7 +58,7 @@ impl R2Storage {
         Ok(Self { client, bucket })
     }
 
-    pub async fn upload_avif(&self, key: &str, bytes: Vec<u8>) -> R2Result<()> {
+    pub(crate) async fn upload_avif(&self, key: &str, bytes: Vec<u8>) -> R2Result<()> {
         self.client
             .put_object()
             .bucket(&self.bucket)
@@ -71,10 +66,8 @@ impl R2Storage {
             .body(ByteStream::from(bytes))
             .content_type("image/avif")
             .content_disposition("inline")
-            /*
-             * Prevent the browser from indefinitely showing
-             * the old image when the same key is overwritten.
-             */
+            // Prevent the browser from indefinitely showing the old image
+            // when the same key is overwritten.
             .cache_control("public, max-age=0, must-revalidate")
             .send()
             .await?;
@@ -82,7 +75,7 @@ impl R2Storage {
         Ok(())
     }
 
-    pub async fn get_object(&self, key: &str) -> R2Result<Vec<u8>> {
+    pub(crate) async fn get_object(&self, key: &str) -> R2Result<Vec<u8>> {
         let mut response = self
             .client
             .get_object()
@@ -114,7 +107,7 @@ impl R2Storage {
         Ok(bytes)
     }
 
-    pub async fn upload_jpeg(&self, key: &str, bytes: Vec<u8>) -> R2Result<()> {
+    pub(crate) async fn upload_jpeg(&self, key: &str, bytes: Vec<u8>) -> R2Result<()> {
         self.client
             .put_object()
             .bucket(&self.bucket)
@@ -128,7 +121,7 @@ impl R2Storage {
         Ok(())
     }
 
-    pub async fn delete_object(&self, key: &str) -> R2Result<()> {
+    pub(crate) async fn delete_object(&self, key: &str) -> R2Result<()> {
         self.client
             .delete_object()
             .bucket(&self.bucket)
@@ -139,10 +132,7 @@ impl R2Storage {
         Ok(())
     }
 
-    pub async fn delete_objects(
-        &self,
-        keys: &[String],
-    ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    pub(crate) async fn delete_objects(&self, keys: &[String]) -> R2Result<()> {
         if keys.is_empty() {
             return Ok(());
         }
@@ -170,11 +160,7 @@ impl R2Storage {
         Ok(())
     }
 
-    pub async fn upload_svg(
-        &self,
-        key: &str,
-        svg: Vec<u8>,
-    ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    pub(crate) async fn upload_svg(&self, key: &str, svg: Vec<u8>) -> R2Result<()> {
         self.client
             .put_object()
             .bucket(&self.bucket)

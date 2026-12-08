@@ -1,526 +1,213 @@
 use crate::{
-    AppState,
-    auth::{auth_user::AuthUser, services::ADMIN_LOGROS},
-    error::api_error::{ApiError, ApiResult},
+    auth::{AuthUser, permissions::ADMIN_LOGROS},
+    error::{ApiError, ApiResult},
+    infra::{
+        image::convert_to_avif_blocking,
+        multipart::{read_field_bytes_limited, read_long_text, read_short_text},
+    },
     models::{
-        history::{HistoryMethod, OrderSnapshotItem, order_snapshot, to_json, to_json_with_flag},
-        logro::{ChangeOrderLogro, Logro, UpdateLogro},
+        logro::{ChangeOrderLogro, Logro, MAX_LOGRO_IMAGE_BYTES, MAX_LOGRO_IMAGES, UpdateLogro},
+        media::ProxyImageQuery,
     },
-    repositories,
-    utils::{
-        self,
-        multipart::{
-            MAX_LONG_TEXT_FIELD_BYTES, MAX_SHORT_TEXT_FIELD_BYTES, read_field_bytes_limited,
-            read_field_text_limited,
-        },
-    },
+    services,
+    state::AppState,
+    utils::validation::validate_required_text,
 };
 use axum::{
     Json,
     body::Body,
     extract::{Multipart, Path, Query, State},
-    http::StatusCode,
+    http::{StatusCode, header::CONTENT_TYPE},
     response::IntoResponse,
 };
-use std::{
-    collections::{HashMap, HashSet},
-    sync::Arc,
-};
+use std::sync::Arc;
+use tracing::warn;
 
-const MAX_LOGRO_IMAGES: usize = 3;
-const MAX_LOGRO_IMAGE_BYTES: usize = 12 * 1024 * 1024;
-
-/* ==========================================================
-   GET ALL
-========================================================== */
-
-pub async fn get_all_logros(State(state): State<Arc<AppState>>) -> ApiResult<Json<Vec<Logro>>> {
-    let logros = repositories::logro::get_all(&state.db).await?;
-
-    Ok(Json(logros))
+pub(crate) async fn get_all_logros(
+    State(state): State<Arc<AppState>>,
+) -> ApiResult<Json<Vec<Logro>>> {
+    Ok(Json(services::logro::list_all(&state).await?))
 }
 
-/* ==========================================================
-   GET BY ID
-========================================================== */
-
-pub async fn get_logro_by_id(
+pub(crate) async fn get_logro_by_id(
     State(state): State<Arc<AppState>>,
     Path(id): Path<i64>,
 ) -> ApiResult<Json<Logro>> {
-    let logro = repositories::logro::get_by_id(&state.db, id)
-        .await?
-        .ok_or(ApiError::NotFound)?;
+    Ok(Json(services::logro::get_by_id(&state, id).await?))
+}
 
+pub(crate) async fn create_logro(
+    AuthUser(user): AuthUser,
+    State(state): State<Arc<AppState>>,
+    multipart: Multipart,
+) -> ApiResult<(StatusCode, Json<Logro>)> {
+    let service_id = user.require_service(ADMIN_LOGROS)?;
+    let (titulo, contenido, avif_images) = parse_create_multipart(&state, multipart).await?;
+
+    let logro = services::logro::create(
+        &state,
+        user.id,
+        service_id,
+        &titulo,
+        &contenido,
+        avif_images,
+    )
+    .await?;
+
+    Ok((StatusCode::CREATED, Json(logro)))
+}
+
+pub(crate) async fn patch_logro(
+    AuthUser(user): AuthUser,
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<i64>,
+    multipart: Multipart,
+) -> ApiResult<Json<Logro>> {
+    let service_id = user.require_service(ADMIN_LOGROS)?;
+    let (update, avif_images) = parse_patch_multipart(&state, multipart).await?;
+    let logro =
+        services::logro::update(&state, user.id, service_id, id, update, avif_images).await?;
     Ok(Json(logro))
 }
 
-/* ==========================================================
-   CREATE
-========================================================== */
-
-pub async fn create_logro(
+pub(crate) async fn change_order_logros(
     AuthUser(user): AuthUser,
     State(state): State<Arc<AppState>>,
-    mut multipart: Multipart,
-) -> ApiResult<(StatusCode, Json<Logro>)> {
+    Json(request): Json<Vec<ChangeOrderLogro>>,
+) -> ApiResult<StatusCode> {
     let service_id = user.require_service(ADMIN_LOGROS)?;
+    services::logro::change_order(&state, user.id, service_id, request).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
 
+pub(crate) async fn delete_logro(
+    AuthUser(user): AuthUser,
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<i64>,
+) -> ApiResult<Json<Logro>> {
+    let service_id = user.require_service(ADMIN_LOGROS)?;
+    let logro = services::logro::delete(&state, user.id, service_id, id).await?;
+    Ok(Json(logro))
+}
+
+pub(crate) async fn proxy_image(
+    AuthUser(user): AuthUser,
+    State(state): State<Arc<AppState>>,
+    Query(query): Query<ProxyImageQuery>,
+) -> ApiResult<impl IntoResponse> {
+    user.require(ADMIN_LOGROS)?;
+    let bytes = services::logro::get_image_bytes(&state, query.id, query.index).await?;
+    Ok((
+        StatusCode::OK,
+        [(CONTENT_TYPE, "image/avif")],
+        Body::from(bytes),
+    ))
+}
+
+async fn parse_create_multipart(
+    state: &AppState,
+    mut multipart: Multipart,
+) -> ApiResult<(String, String, Vec<Vec<u8>>)> {
     let mut titulo = String::new();
     let mut contenido = String::new();
     let mut avif_images: Vec<Vec<u8>> = Vec::new();
     let mut media_permit = None;
 
-    while let Some(mut field) = multipart.next_field().await.map_err(|error| {
-        eprintln!("Invalid achievement multipart body: {error}",);
-
+    while let Some(mut field) = multipart.next_field().await.map_err(|err| {
+        warn!(error = %err, "Invalid achievement multipart body");
         ApiError::BadRequest("Cuerpo multiparte no válido.".into())
     })? {
         match field.name() {
             Some("titulo") => {
-                titulo = read_field_text_limited(
-                    &mut field,
-                    MAX_SHORT_TEXT_FIELD_BYTES,
-                    "Título inválido.",
-                )
-                .await?;
+                titulo = read_short_text(&mut field, "Título inválido.").await?;
             }
-
             Some("contenido") => {
-                contenido = read_field_text_limited(
-                    &mut field,
-                    MAX_LONG_TEXT_FIELD_BYTES,
-                    "Contenido inválido.",
-                )
-                .await?;
+                contenido = read_long_text(&mut field, "Contenido inválido.").await?;
             }
-
             Some("image") | Some("imagen") => {
-                if avif_images.len() >= MAX_LOGRO_IMAGES {
-                    return Err(ApiError::BadRequest(
-                        "Se admiten como máximo 3 imágenes.".into(),
-                    ));
-                }
-
-                if media_permit.is_none() {
-                    media_permit = Some(state.acquire_media_slot().await?);
-                }
-
-                let raw_bytes = read_field_bytes_limited(
-                    &mut field,
-                    MAX_LOGRO_IMAGE_BYTES,
-                    "Imagen inválida.",
-                    "La imagen está vacía.",
-                    "La imagen supera el límite de 12 MB.",
-                )
-                .await?;
-
-                let avif_image =
-                    tokio::task::spawn_blocking(move || utils::image::convert_to_avif(raw_bytes))
-                        .await
-                        .map_err(|error| {
-                            eprintln!("Achievement image task failed: {error}");
-                            ApiError::InternalServerError
-                        })?
-                        .map_err(|error| {
-                            eprintln!("Could not convert achievement image to AVIF: {error}");
-                            ApiError::BadRequest("No se pudo procesar la imagen.".into())
-                        })?;
-
-                avif_images.push(avif_image);
+                read_logro_image(state, &mut field, &mut avif_images, &mut media_permit).await?;
             }
-
-            // Order is generated by the repository.
             _ => {}
         }
     }
     drop(media_permit);
 
-    let titulo = titulo.trim();
-    let contenido = contenido.trim();
-
-    validate_required_text(titulo, "El título es requerido.")?;
-
-    validate_required_text(contenido, "El contenido es requerido.")?;
-
+    let titulo = validate_required_text(titulo, "El título es requerido.")?;
+    let contenido = validate_required_text(contenido, "El contenido es requerido.")?;
     if avif_images.is_empty() {
         return Err(ApiError::BadRequest(
             "Al menos una imagen es requerida.".into(),
         ));
     }
 
-    let logro =
-        repositories::logro::create(&state.db, titulo, contenido, avif_images.len() as i16).await?;
-
-    for (index, avif_image) in avif_images.into_iter().enumerate() {
-        let image_key = logro_image_key(logro.id, index);
-
-        /*
-         * Convert the R2 error to String before awaiting the
-         * rollback, preventing non-Send errors across an await.
-         */
-        let upload_result = state
-            .r2
-            .upload_avif(&image_key, avif_image)
-            .await
-            .map_err(|error| error.to_string());
-
-        if let Err(error_message) = upload_result {
-            eprintln!(
-                "Could not upload image for achievement {} to R2: {}",
-                logro.id, error_message,
-            );
-
-            if let Err(rollback_error) = repositories::logro::delete(&state.db, logro.id).await {
-                eprintln!(
-                    "Could not roll back achievement {} after R2 failure: {:?}",
-                    logro.id, rollback_error,
-                );
-            }
-
-            return Err(ApiError::InternalServerError);
-        }
-    }
-
-    repositories::history::record(
-        &state.db,
-        user.id,
-        service_id,
-        HistoryMethod::Post,
-        None,
-        to_json(&logro),
-    )
-    .await;
-
-    Ok((StatusCode::CREATED, Json(logro)))
+    Ok((titulo, contenido, avif_images))
 }
 
-/* ==========================================================
-   PATCH
-========================================================== */
-
-pub async fn patch_logro(
-    AuthUser(user): AuthUser,
-    State(state): State<Arc<AppState>>,
-    Path(id): Path<i64>,
+async fn parse_patch_multipart(
+    state: &AppState,
     mut multipart: Multipart,
-) -> ApiResult<Json<Logro>> {
-    let service_id = user.require_service(ADMIN_LOGROS)?;
-
-    let mut titulo: Option<String> = None;
-    let mut contenido: Option<String> = None;
+) -> ApiResult<(UpdateLogro, Vec<Vec<u8>>)> {
+    let mut update = UpdateLogro::default();
     let mut avif_images: Vec<Vec<u8>> = Vec::new();
     let mut media_permit = None;
 
-    while let Some(mut field) = multipart.next_field().await.map_err(|error| {
-        eprintln!("Invalid achievement multipart body: {error}",);
-
+    while let Some(mut field) = multipart.next_field().await.map_err(|err| {
+        warn!(error = %err, "Invalid achievement multipart body");
         ApiError::BadRequest("Cuerpo multiparte no válido.".into())
     })? {
         match field.name() {
             Some("titulo") => {
-                titulo = Some(
-                    read_field_text_limited(
-                        &mut field,
-                        MAX_SHORT_TEXT_FIELD_BYTES,
-                        "Título inválido.",
-                    )
-                    .await?,
-                );
+                let raw = read_short_text(&mut field, "Título inválido.").await?;
+                update.titulo = Some(validate_required_text(
+                    raw,
+                    "El título no puede estar vacío.",
+                )?);
             }
-
             Some("contenido") => {
-                contenido = Some(
-                    read_field_text_limited(
-                        &mut field,
-                        MAX_LONG_TEXT_FIELD_BYTES,
-                        "Contenido inválido.",
-                    )
-                    .await?,
-                );
+                let raw = read_long_text(&mut field, "Contenido inválido.").await?;
+                update.contenido = Some(validate_required_text(
+                    raw,
+                    "El contenido no puede estar vacío.",
+                )?);
             }
-
             Some("image") | Some("imagen") => {
-                if avif_images.len() >= MAX_LOGRO_IMAGES {
-                    return Err(ApiError::BadRequest(
-                        "Se admiten como máximo 3 imágenes.".into(),
-                    ));
-                }
-
-                if media_permit.is_none() {
-                    media_permit = Some(state.acquire_media_slot().await?);
-                }
-
-                let raw_bytes = read_field_bytes_limited(
-                    &mut field,
-                    MAX_LOGRO_IMAGE_BYTES,
-                    "Imagen inválida.",
-                    "La imagen está vacía.",
-                    "La imagen supera el límite de 12 MB.",
-                )
-                .await?;
-
-                let avif_image =
-                    tokio::task::spawn_blocking(move || utils::image::convert_to_avif(raw_bytes))
-                        .await
-                        .map_err(|error| {
-                            eprintln!("Achievement image task failed: {error}");
-                            ApiError::InternalServerError
-                        })?
-                        .map_err(|error| {
-                            eprintln!("Could not convert achievement image to AVIF: {error}");
-                            ApiError::BadRequest("No se pudo procesar la imagen.".into())
-                        })?;
-
-                avif_images.push(avif_image);
+                read_logro_image(state, &mut field, &mut avif_images, &mut media_permit).await?;
             }
-
-            /*
-             * Order changes must use PUT /logros/order.
-             */
             _ => {}
         }
     }
     drop(media_permit);
 
-    let titulo = clean_optional_text(titulo, "El título no puede estar vacío.")?;
-
-    let contenido = clean_optional_text(contenido, "El contenido no puede estar vacío.")?;
-
-    if titulo.is_none() && contenido.is_none() && avif_images.is_empty() {
-        return Err(ApiError::BadRequest("No se enviaron cambios.".into()));
-    }
-
-    let image_count = if !avif_images.is_empty() {
-        Some(avif_images.len() as i16)
-    } else {
-        None
-    };
-
-    let before_logro = repositories::logro::get_by_id(&state.db, id)
-        .await?
-        .ok_or(ApiError::NotFound)?;
-
-    let images_updated = !avif_images.is_empty();
-
-    let update = UpdateLogro {
-        titulo,
-        contenido,
-        orden: None,
-        image_count,
-    };
-
-    let logro = repositories::logro::update(&state.db, id, update).await?;
-
-    if !avif_images.is_empty() {
-        // Delete old images first to avoid orphans if they uploaded fewer images than before
-        for i in 0..3 {
-            let old_key = logro_image_key(logro.id, i);
-            let _ = state.r2.delete_object(&old_key).await;
-        }
-
-        for (index, avif_image) in avif_images.into_iter().enumerate() {
-            let image_key = logro_image_key(logro.id, index);
-
-            state
-                .r2
-                .upload_avif(&image_key, avif_image)
-                .await
-                .map_err(|error| {
-                    eprintln!(
-                        "Could not replace image for achievement \
-                         {} in R2: {}",
-                        logro.id, error,
-                    );
-
-                    ApiError::InternalServerError
-                })?;
-        }
-    }
-
-    repositories::history::record(
-        &state.db,
-        user.id,
-        service_id,
-        HistoryMethod::Patch,
-        to_json(&before_logro),
-        to_json_with_flag(&logro, "imagenes_actualizadas", images_updated),
-    )
-    .await;
-
-    Ok(Json(logro))
+    Ok((update, avif_images))
 }
 
-/* ==========================================================
-   CHANGE ORDER
-========================================================== */
-
-pub async fn change_order_logros(
-    AuthUser(user): AuthUser,
-    State(state): State<Arc<AppState>>,
-    Json(request): Json<Vec<ChangeOrderLogro>>,
-) -> ApiResult<StatusCode> {
-    let service_id = user.require_service(ADMIN_LOGROS)?;
-
-    if request.is_empty() {
+async fn read_logro_image(
+    state: &AppState,
+    field: &mut axum::extract::multipart::Field<'_>,
+    avif_images: &mut Vec<Vec<u8>>,
+    media_permit: &mut Option<tokio::sync::OwnedSemaphorePermit>,
+) -> ApiResult<()> {
+    if avif_images.len() >= MAX_LOGRO_IMAGES {
         return Err(ApiError::BadRequest(
-            "Debe proporcionar al menos un logro.".into(),
+            "Se admiten como máximo 3 imágenes.".into(),
         ));
     }
 
-    let mut ids = HashSet::new();
-    let mut orders = HashSet::new();
-
-    for item in &request {
-        if item.orden < 0 {
-            return Err(ApiError::BadRequest(
-                "El orden no puede ser negativo.".into(),
-            ));
-        }
-
-        if !ids.insert(item.id) {
-            return Err(ApiError::BadRequest("Id de logro duplicado.".into()));
-        }
-
-        if !orders.insert(item.orden) {
-            return Err(ApiError::BadRequest("Orden duplicado.".into()));
-        }
+    if media_permit.is_none() {
+        *media_permit = Some(state.acquire_media_slot().await?);
     }
 
-    let existing_logros = repositories::logro::get_all(&state.db).await?;
-    let new_orders: HashMap<i64, i64> = request.iter().map(|item| (item.id, item.orden)).collect();
-    let before_items: Vec<OrderSnapshotItem> = existing_logros
-        .iter()
-        .filter(|item| new_orders.contains_key(&item.id))
-        .map(|item| OrderSnapshotItem {
-            id: item.id,
-            label: item.titulo.clone(),
-            orden: item.orden,
-        })
-        .collect();
-    let after_items: Vec<OrderSnapshotItem> = existing_logros
-        .iter()
-        .filter_map(|item| {
-            new_orders.get(&item.id).map(|&orden| OrderSnapshotItem {
-                id: item.id,
-                label: item.titulo.clone(),
-                orden,
-            })
-        })
-        .collect();
-
-    repositories::logro::change_order(&state.db, request).await?;
-
-    repositories::history::record(
-        &state.db,
-        user.id,
-        service_id,
-        HistoryMethod::Put,
-        Some(order_snapshot("orden_logros", before_items)),
-        Some(order_snapshot("orden_logros", after_items)),
+    let raw_bytes = read_field_bytes_limited(
+        field,
+        MAX_LOGRO_IMAGE_BYTES,
+        "Imagen inválida.",
+        "La imagen está vacía.",
+        "La imagen supera el límite de 12 MB.",
     )
-    .await;
+    .await?;
 
-    Ok(StatusCode::NO_CONTENT)
-}
-
-/* ==========================================================
-   DELETE
-========================================================== */
-
-pub async fn delete_logro(
-    AuthUser(user): AuthUser,
-    State(state): State<Arc<AppState>>,
-    Path(id): Path<i64>,
-) -> ApiResult<Json<Logro>> {
-    let service_id = user.require_service(ADMIN_LOGROS)?;
-
-    let logro = repositories::logro::delete(&state.db, id).await?;
-
-    for i in 0..3 {
-        let image_key = logro_image_key(logro.id, i);
-        if let Err(error) = state.r2.delete_object(&image_key).await {
-            eprintln!(
-                "Could not delete R2 image for achievement {}: {}",
-                logro.id, error,
-            );
-        }
-    }
-
-    repositories::history::record(
-        &state.db,
-        user.id,
-        service_id,
-        HistoryMethod::Delete,
-        to_json(&logro),
-        None,
-    )
-    .await;
-
-    Ok(Json(logro))
-}
-
-/* ==========================================================
-   PROXY IMAGE
-========================================================== */
-
-#[derive(serde::Deserialize)]
-pub struct ProxyImageQuery {
-    pub id: i64,
-    pub index: usize,
-}
-
-pub async fn proxy_image(
-    AuthUser(user): AuthUser,
-    State(state): State<Arc<AppState>>,
-    Query(query): Query<ProxyImageQuery>,
-) -> ApiResult<impl IntoResponse> {
-    user.require(ADMIN_LOGROS)?;
-
-    let image_key = logro_image_key(query.id, query.index);
-
-    let bytes = state.r2.get_object(&image_key).await.map_err(|e| {
-        eprintln!("Error fetching image from R2: {}", e);
-        ApiError::NotFound
-    })?;
-
-    Ok((
-        axum::http::StatusCode::OK,
-        [(axum::http::header::CONTENT_TYPE, "image/avif")],
-        Body::from(bytes),
-    ))
-}
-
-/* ==========================================================
-   PRIVATE HELPERS
-========================================================== */
-
-fn logro_image_key(logro_id: i64, index: usize) -> String {
-    if index == 0 {
-        format!("img_logros/{logro_id}.avif")
-    } else {
-        format!("img_logros/{logro_id}_{}.avif", index + 1)
-    }
-}
-
-fn validate_required_text(value: &str, message: &str) -> ApiResult<()> {
-    if value.is_empty() {
-        return Err(ApiError::BadRequest(message.to_string()));
-    }
-
+    let avif = convert_to_avif_blocking(raw_bytes, "Achievement", "No se pudo procesar la imagen.")
+        .await?;
+    avif_images.push(avif);
     Ok(())
-}
-
-fn clean_optional_text(value: Option<String>, empty_message: &str) -> ApiResult<Option<String>> {
-    value
-        .map(|value| {
-            let value = value.trim().to_string();
-
-            if value.is_empty() {
-                return Err(ApiError::BadRequest(empty_message.to_string()));
-            }
-
-            Ok(value)
-        })
-        .transpose()
 }

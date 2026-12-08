@@ -1,6 +1,7 @@
-use crate::{AppState, Arc, Router};
-use axum::routing::get;
+use crate::state::AppState;
+use axum::{Router, routing::get};
+use std::sync::Arc;
 
-pub fn routes() -> Router<Arc<AppState>> {
+pub(crate) fn routes() -> Router<Arc<AppState>> {
     Router::new().route("/health", get(|| async { "OK" }))
 }

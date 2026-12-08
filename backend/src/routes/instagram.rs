@@ -1,11 +1,11 @@
-use crate::{AppState, handlers::instagram};
+use crate::{handlers::instagram, state::AppState};
 use axum::{
     Router,
     routing::{delete, get, post},
 };
 use std::sync::Arc;
 
-pub fn routes() -> Router<Arc<AppState>> {
+pub(crate) fn routes() -> Router<Arc<AppState>> {
     Router::new()
         .route("/instagram/status", get(instagram::status))
         .route("/instagram/connect", post(instagram::connect))

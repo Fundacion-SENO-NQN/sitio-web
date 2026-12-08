@@ -1,10 +1,11 @@
 use crate::{
-    AppState, Arc, Router,
     handlers::{auth, password_reset},
+    state::AppState,
 };
-use axum::{extract::DefaultBodyLimit, routing::post};
+use axum::{Router, extract::DefaultBodyLimit, routing::post};
+use std::sync::Arc;
 
-pub fn routes() -> Router<Arc<AppState>> {
+pub(crate) fn routes() -> Router<Arc<AppState>> {
     Router::new()
         .route(
             "/login",

@@ -1,0 +1,14 @@
+mod bingo;
+mod date_spanish;
+mod db;
+mod equipo;
+mod evento;
+mod image;
+mod jwt;
+mod logro;
+mod maintenance;
+mod metodo_donacion;
+mod multipart;
+mod password;
+mod permission;
+mod validation;

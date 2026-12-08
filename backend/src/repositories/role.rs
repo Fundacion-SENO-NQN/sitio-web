@@ -1,5 +1,5 @@
 use crate::{
-    error::api_error::{ApiError, ApiResult},
+    error::{ApiError, ApiResult},
     models::{
         role::{CreateRoleRequest, PatchRoleRequest, Role, RoleRow, RoleWithServices},
         service::Service,

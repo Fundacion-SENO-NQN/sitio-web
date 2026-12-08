@@ -1,10 +1,14 @@
 use crate::{
-    error::api_error::{ApiError, ApiResult},
+    error::{ApiError, ApiResult},
     models::{profile::UpdateProfile, user::User},
 };
 use sqlx::PgPool;
 
-pub async fn update(db: &PgPool, current: &User, request: &UpdateProfile) -> ApiResult<User> {
+pub(crate) async fn update(
+    db: &PgPool,
+    current: &User,
+    request: &UpdateProfile,
+) -> ApiResult<User> {
     // Recheck the authenticated snapshot atomically: an intervening reset,
     // deactivation or email change must not be overwritten by a stale request.
     sqlx::query_as::<_, User>(
@@ -29,7 +33,7 @@ pub async fn update(db: &PgPool, current: &User, request: &UpdateProfile) -> Api
     .ok_or(ApiError::Unauthorized)
 }
 
-pub async fn change_password(db: &PgPool, current: &User, new_hash: &str) -> ApiResult<()> {
+pub(crate) async fn change_password(db: &PgPool, current: &User, new_hash: &str) -> ApiResult<()> {
     let changed = sqlx::query(
         "UPDATE users SET password_hash = $1, auth_version = auth_version + 1
          WHERE id = $2 AND active AND auth_version = $3 AND password_hash = $4",
@@ -47,7 +51,7 @@ pub async fn change_password(db: &PgPool, current: &User, new_hash: &str) -> Api
     Ok(())
 }
 
-pub async fn get_settings(db: &PgPool, current: &User) -> ApiResult<serde_json::Value> {
+pub(crate) async fn get_settings(db: &PgPool, current: &User) -> ApiResult<serde_json::Value> {
     let raw = sqlx::query_scalar::<_, String>(
         "SELECT COALESCE(settings::text, '{}')
          FROM users
@@ -62,7 +66,7 @@ pub async fn get_settings(db: &PgPool, current: &User) -> ApiResult<serde_json::
     Ok(serde_json::from_str(&raw).unwrap_or_else(|_| serde_json::json!({})))
 }
 
-pub async fn update_settings(
+pub(crate) async fn update_settings(
     db: &PgPool,
     current: &User,
     patch: &serde_json::Value,
@@ -85,14 +89,14 @@ pub async fn update_settings(
 }
 
 fn profile_error(error: sqlx::Error) -> ApiError {
-    if let sqlx::Error::Database(ref db) = error {
-        if db.is_unique_violation() {
-            return ApiError::Conflict(
-                "El usuario o el correo ya están en uso. Elegí otros datos.".into(),
-            );
-        }
+    if let sqlx::Error::Database(ref db) = error
+        && db.is_unique_violation()
+    {
+        return ApiError::Conflict(
+            "El usuario o el correo ya están en uso. Elegí otros datos.".into(),
+        );
     }
-    ApiError::InternalServerError
+    ApiError::from(error)
 }
 
 #[cfg(test)]
