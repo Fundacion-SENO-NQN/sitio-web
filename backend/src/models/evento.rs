@@ -5,9 +5,6 @@ use crate::{
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
-pub(crate) const MAX_EVENT_IMAGES: usize = 10;
-pub(crate) const MAX_IMAGE_BYTES: usize = 12 * 1024 * 1024;
-
 #[derive(Debug, Clone, Serialize, Deserialize, sqlx::FromRow)]
 pub(crate) struct Evento {
     pub(crate) id: i64,

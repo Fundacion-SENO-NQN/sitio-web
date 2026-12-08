@@ -1,14 +1,10 @@
 use crate::{
     auth::{AuthUser, permissions::UPLOAD_IMG_DONATION},
+    constants::media::{MAX_IMAGE_BYTES, MAX_IMAGES},
     error::{ApiError, ApiResult},
-    infra::{
-        image::convert_to_avif_blocking,
-        multipart::{read_field_bytes_limited, read_short_text},
-    },
-    models::img_donation::{
-        BatchResult, BatchStatus, DonationBatchInput, MAX_DONATION_BATCH_IMAGES,
-        MAX_DONATION_IMAGE_SIZE,
-    },
+    handlers::multipart::{MediaRule, MultipartForm},
+    infra::{image::convert_to_avif_blocking, multipart::read_field_bytes_limited},
+    models::img_donation::{BatchResult, BatchStatus, DonationBatchInput},
     services,
     state::AppState,
 };
@@ -84,7 +80,7 @@ async fn extract_and_convert_single_image(
 
         let raw_bytes = read_field_bytes_limited(
             &mut field,
-            MAX_DONATION_IMAGE_SIZE,
+            MAX_IMAGE_BYTES,
             "No se pudo leer la imagen enviada.",
             "La imagen está vacía.",
             "La imagen supera el límite de 12 MB.",
@@ -108,88 +104,43 @@ async fn extract_and_convert_single_image(
 
 async fn parse_batch_multipart(
     state: &AppState,
-    mut multipart: Multipart,
+    multipart: Multipart,
 ) -> ApiResult<(DonationBatchInput, Option<OwnedSemaphorePermit>)> {
-    let mut avif_images: Vec<Vec<u8>> = Vec::new();
-    let mut media_permit = None;
-    let mut title = String::new();
-    let mut description = String::new();
-    let mut publish_instagram = false;
-    let mut instagram_comments_enabled = true;
-    let mut request_id = None;
+    let media = MediaRule::Avif {
+        state,
+        fields: &["images"],
+        max_count: MAX_IMAGES,
+        max_size: MAX_IMAGE_BYTES,
+        valid_types: None,
+        context: "Donation batch",
+    };
+    let form = MultipartForm::parse(multipart, &[], media).await?;
 
-    while let Some(mut field) = multipart
-        .next_field()
-        .await
-        .map_err(|_| ApiError::BadRequest("Multipart inválido".into()))?
-    {
-        match field.name() {
-            Some("images") => {
-                if avif_images.len() >= MAX_DONATION_BATCH_IMAGES {
-                    return Err(ApiError::BadRequest(
-                        "Se admiten entre 1 y 10 imágenes de hasta 12 MB".into(),
-                    ));
-                }
-                if media_permit.is_none() {
-                    media_permit = Some(state.acquire_media_slot().await?);
-                }
-                let raw_bytes = read_field_bytes_limited(
-                    &mut field,
-                    MAX_DONATION_IMAGE_SIZE,
-                    "Imagen inválida",
-                    "Se admiten entre 1 y 10 imágenes de hasta 12 MB",
-                    "Se admiten entre 1 y 10 imágenes de hasta 12 MB",
-                )
-                .await?;
-                let avif = convert_to_avif_blocking(
-                    raw_bytes,
-                    "Donation batch",
-                    "Una imagen no se pudo procesar",
-                )
-                .await?;
-                avif_images.push(avif);
-            }
-            Some("title") => {
-                title = read_short_text(&mut field, "Campo de texto inválido").await?;
-            }
-            Some("description") => {
-                description = read_short_text(&mut field, "Campo de texto inválido").await?;
-            }
-            Some("publish_instagram") => {
-                publish_instagram =
-                    read_short_text(&mut field, "Campo de texto inválido").await? == "true";
-            }
-            Some("instagram_comments_enabled") => {
-                instagram_comments_enabled =
-                    read_short_text(&mut field, "Campo de texto inválido").await? == "true";
-            }
-            Some("request_id") => {
-                request_id =
-                    Uuid::parse_str(&read_short_text(&mut field, "Campo de texto inválido").await?)
-                        .ok();
-            }
-            _ => {}
-        }
-    }
+    let title = form.text_or_default("title");
+    let description = form.text_or_default("description");
 
-    if avif_images.is_empty() || title.chars().count() > 120 || description.chars().count() > 1200 {
+    if form.images.is_empty() || title.chars().count() > 120 || description.chars().count() > 1200 {
         return Err(ApiError::BadRequest(
             "Revisá las imágenes, el título y la descripción".into(),
         ));
     }
 
-    let request_id =
-        request_id.ok_or_else(|| ApiError::BadRequest("Falta request_id UUID".into()))?;
+    let request_id = form
+        .raw_text("request_id")
+        .and_then(|s| Uuid::parse_str(&s).ok())
+        .ok_or_else(|| ApiError::BadRequest("Falta request_id UUID".into()))?;
 
-    Ok((
-        DonationBatchInput {
-            avif_images,
-            title,
-            description,
-            publish_instagram,
-            instagram_comments_enabled,
-            request_id,
-        },
-        media_permit,
-    ))
+    let publish_instagram = form.bool_flag("publish_instagram", false);
+    let instagram_comments_enabled = form.bool_flag("instagram_comments_enabled", true);
+
+    let input = DonationBatchInput {
+        avif_images: form.images,
+        title,
+        description,
+        publish_instagram,
+        instagram_comments_enabled,
+        request_id,
+    };
+
+    Ok((input, form.media_permit))
 }

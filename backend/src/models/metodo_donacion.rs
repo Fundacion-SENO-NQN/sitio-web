@@ -1,15 +1,15 @@
-use crate::error::{ApiError, ApiResult};
+use crate::{
+    constants::{
+        donation_methods::{MAX_INFORMATION_TITLE_LENGTH, MAX_INFORMATION_VALUE_LENGTH},
+        media::MAX_ICON_SIZE,
+    },
+    error::{ApiError, ApiResult},
+};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use sqlx::FromRow;
 use std::{collections::HashSet, path::Path as FilePath};
 use tracing::warn;
-
-pub(crate) const MAX_ICON_SIZE: usize = 512 * 1024;
-pub(crate) const MAX_METHOD_NAME_LENGTH: usize = 150;
-pub(crate) const MAX_METHOD_DESCRIPTION_LENGTH: usize = 2_000;
-pub(crate) const MAX_INFORMATION_TITLE_LENGTH: usize = 100;
-pub(crate) const MAX_INFORMATION_VALUE_LENGTH: usize = 500;
 
 #[derive(Debug, Clone, Serialize, Deserialize, FromRow)]
 pub(crate) struct MetodoDonacion {

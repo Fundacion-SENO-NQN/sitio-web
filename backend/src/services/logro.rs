@@ -1,10 +1,11 @@
 use crate::{
+    constants::media::MAX_LOGRO_IMAGES,
     error::{ApiError, ApiResult},
     models::{
         history::{HistoryMethod, to_json, to_json_with_flag},
         logro::{
-            ChangeOrderLogro, CreateLogroFav, Logro, LogroFav, MAX_LOGRO_IMAGES, UpdateLogro,
-            featured_snapshot, logro_image_key, validate_featured_logros, validate_order_items,
+            ChangeOrderLogro, CreateLogroFav, Logro, LogroFav, UpdateLogro, featured_snapshot,
+            logro_image_key, validate_featured_logros, validate_order_items,
         },
     },
     repositories,

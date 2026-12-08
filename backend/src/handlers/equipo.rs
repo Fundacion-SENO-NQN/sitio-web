@@ -1,16 +1,12 @@
 use crate::{
     auth::{AuthUser, permissions::ADMIN_MIEMBROS},
+    constants::media::MAX_IMAGE_BYTES,
     error::{ApiError, ApiResult},
-    infra::{
-        image::convert_to_avif_blocking,
-        multipart::{read_field_bytes_limited, read_long_text, read_short_text},
-    },
-    models::equipo::{
-        ChangeOrderEquipo, CreateEquipo, Equipo, MAX_MEMBER_IMAGE_BYTES, UpdateEquipo,
-    },
+    handlers::multipart::{MediaRule, MultipartForm},
+    infra::{image::convert_to_avif_blocking, multipart::read_field_bytes_limited},
+    models::equipo::{ChangeOrderEquipo, CreateEquipo, Equipo, UpdateEquipo},
     services,
     state::AppState,
-    utils::validation::validate_required_text,
 };
 use axum::{
     Json,
@@ -18,7 +14,6 @@ use axum::{
     http::StatusCode,
 };
 use std::sync::Arc;
-use tracing::warn;
 
 pub(crate) async fn get_all_equipo(
     State(state): State<Arc<AppState>>,
@@ -79,110 +74,47 @@ pub(crate) async fn delete_equipo(
     Ok(Json(member))
 }
 
+const EQUIPO_MEDIA: fn(&AppState) -> MediaRule<'_> = |state| MediaRule::Avif {
+    state,
+    fields: &["image"],
+    max_count: 1,
+    max_size: MAX_IMAGE_BYTES,
+    valid_types: None,
+    context: "Member",
+};
+
 async fn parse_create_multipart(
     state: &AppState,
-    mut multipart: Multipart,
+    multipart: Multipart,
 ) -> ApiResult<(CreateEquipo, Vec<u8>)> {
-    let mut nombre = String::new();
-    let mut apellido = String::new();
-    let mut puesto = String::new();
-    let mut descripcion = String::new();
-    let mut avif_image: Option<Vec<u8>> = None;
-    let mut media_permit = None;
+    let mut form = MultipartForm::parse(multipart, &["descripcion"], EQUIPO_MEDIA(state)).await?;
 
-    while let Some(mut field) = multipart.next_field().await.map_err(|err| {
-        warn!(error = %err, "Invalid member multipart body");
-        ApiError::BadRequest("Cuerpo multiparte no válido".into())
-    })? {
-        match field.name() {
-            Some("nombre") => {
-                nombre = read_short_text(&mut field, "Nombre inválido").await?;
-            }
-            Some("apellido") => {
-                apellido = read_short_text(&mut field, "Apellido inválido").await?;
-            }
-            Some("puesto") => {
-                puesto = read_short_text(&mut field, "Puesto inválido").await?;
-            }
-            Some("descripcion") => {
-                descripcion = read_long_text(&mut field, "Descripción inválida").await?;
-            }
-            Some("image") => {
-                read_member_image(state, &mut field, &mut avif_image, &mut media_permit).await?;
-            }
-            _ => {}
-        }
-    }
-    drop(media_permit);
+    let data = CreateEquipo {
+        nombre: form.required_text("nombre", "El nombre es requerido")?,
+        apellido: form.required_text("apellido", "El apellido es requerido")?,
+        puesto: form.required_text("puesto", "El puesto es requerido")?,
+        descripcion: form.required_text("descripcion", "La descripción es requerida")?,
+    };
+    let image = form.require_single_image("La imagen es requerida")?;
 
-    let nombre = validate_required_text(nombre, "El nombre es requerido")?;
-    let apellido = validate_required_text(apellido, "El apellido es requerido")?;
-    let puesto = validate_required_text(puesto, "El puesto es requerido")?;
-    let descripcion = validate_required_text(descripcion, "La descripción es requerida")?;
-    let avif_image =
-        avif_image.ok_or_else(|| ApiError::BadRequest("La imagen es requerida".into()))?;
-
-    Ok((
-        CreateEquipo {
-            nombre,
-            apellido,
-            puesto,
-            descripcion,
-        },
-        avif_image,
-    ))
+    Ok((data, image))
 }
 
 async fn parse_patch_multipart(
     state: &AppState,
-    mut multipart: Multipart,
+    multipart: Multipart,
 ) -> ApiResult<(UpdateEquipo, Option<Vec<u8>>)> {
-    let mut update = UpdateEquipo::default();
-    let mut avif_image: Option<Vec<u8>> = None;
-    let mut media_permit = None;
+    let mut form = MultipartForm::parse(multipart, &["descripcion"], EQUIPO_MEDIA(state)).await?;
 
-    while let Some(mut field) = multipart.next_field().await.map_err(|err| {
-        warn!(error = %err, "Invalid member multipart body");
-        ApiError::BadRequest("Cuerpo multiparte no válido".into())
-    })? {
-        match field.name() {
-            Some("nombre") => {
-                let raw = read_short_text(&mut field, "Nombre inválido").await?;
-                update.nombre = Some(validate_required_text(
-                    raw,
-                    "El nombre no puede estar vacío",
-                )?);
-            }
-            Some("apellido") => {
-                let raw = read_short_text(&mut field, "Apellido inválido").await?;
-                update.apellido = Some(validate_required_text(
-                    raw,
-                    "El apellido no puede estar vacío",
-                )?);
-            }
-            Some("puesto") => {
-                let raw = read_short_text(&mut field, "Puesto inválido").await?;
-                update.puesto = Some(validate_required_text(
-                    raw,
-                    "El puesto no puede estar vacío",
-                )?);
-            }
-            Some("descripcion") => {
-                let raw = read_long_text(&mut field, "Descripción inválida").await?;
-                update.descripcion = Some(validate_required_text(
-                    raw,
-                    "La descripción no puede estar vacía",
-                )?);
-            }
-            Some("image") => {
-                read_member_image(state, &mut field, &mut avif_image, &mut media_permit).await?;
-            }
-            _ => {}
-        }
-    }
-    drop(media_permit);
+    let update = UpdateEquipo {
+        nombre: form.patch_non_empty("nombre", "El nombre no puede estar vacío")?,
+        apellido: form.patch_non_empty("apellido", "El apellido no puede estar vacío")?,
+        puesto: form.patch_non_empty("puesto", "El puesto no puede estar vacío")?,
+        descripcion: form.patch_non_empty("descripcion", "La descripción no puede estar vacía")?,
+        orden: None,
+    };
 
-    Ok((update, avif_image))
+    Ok((update, form.images.into_iter().next()))
 }
 
 async fn read_member_image(
@@ -203,7 +135,7 @@ async fn read_member_image(
 
     let raw_bytes = read_field_bytes_limited(
         field,
-        MAX_MEMBER_IMAGE_BYTES,
+        MAX_IMAGE_BYTES,
         "Imagen inválida",
         "La imagen está vacía",
         "La fotografía supera el límite de 12 MB.",

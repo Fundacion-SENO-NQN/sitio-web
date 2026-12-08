@@ -1,4 +1,10 @@
-use crate::error::{ApiError, ApiResult};
+use crate::{
+    constants::avif::{
+        AVIF_ENCODE_THREADS, AVIF_QUALITY, AVIF_SPEED, INSTAGRAM_DIMENSION, MAX_DECODE_ALLOC_BYTES,
+        MAX_IMAGE_DIMENSION, MAX_INPUT_HEIGHT, MAX_INPUT_PIXELS, MAX_INPUT_WIDTH,
+    },
+    error::{ApiError, ApiResult},
+};
 use image::{
     DynamicImage, ExtendedColorType, ImageEncoder, ImageError, ImageFormat, ImageReader, Limits,
     Rgb, RgbImage,
@@ -8,20 +14,6 @@ use image::{
 };
 use std::io::Cursor;
 use tracing::error;
-
-const MAX_IMAGE_DIMENSION: u32 = 1280;
-const INSTAGRAM_DIMENSION: u32 = 1080;
-const AVIF_SPEED: u8 = 10;
-const AVIF_QUALITY: u8 = 70;
-const AVIF_ENCODE_THREADS: usize = 1;
-
-/// Maximum input dimensions and pixel count accepted before decoding pixels.
-/// 25 MP accommodates standard 12-24 MP smartphone/DSLR photos (e.g. 6000x4000)
-/// while blocking decompression bombs before pixel allocation.
-pub(crate) const MAX_INPUT_WIDTH: u32 = 8192;
-pub(crate) const MAX_INPUT_HEIGHT: u32 = 8192;
-pub(crate) const MAX_INPUT_PIXELS: u64 = 25_000_000;
-pub(crate) const MAX_DECODE_ALLOC_BYTES: u64 = 100 * 1024 * 1024;
 
 fn decoder_limits() -> Limits {
     let mut limits = Limits::default();

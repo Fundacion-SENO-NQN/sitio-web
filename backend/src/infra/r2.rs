@@ -1,4 +1,7 @@
-use crate::config::{optional_trimmed_env, required_env};
+use crate::{
+    config::{optional_trimmed_env, required_env},
+    constants::media::MAX_GET_OBJECT_BYTES,
+};
 use aws_config::BehaviorVersion;
 use aws_sdk_s3::{
     Client,
@@ -7,8 +10,6 @@ use aws_sdk_s3::{
 };
 
 pub(crate) type R2Result<T> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
-
-const MAX_GET_OBJECT_BYTES: usize = 15 * 1024 * 1024;
 
 #[derive(Clone)]
 pub(crate) struct R2Storage {

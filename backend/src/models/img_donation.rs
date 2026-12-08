@@ -2,9 +2,6 @@ use serde::Serialize;
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-pub(crate) const MAX_DONATION_IMAGE_SIZE: usize = 12 * 1024 * 1024;
-pub(crate) const MAX_DONATION_BATCH_IMAGES: usize = 10;
-
 /// One multipart request represents one web update and at most one Instagram post.
 #[derive(Serialize)]
 pub(crate) struct BatchResult {

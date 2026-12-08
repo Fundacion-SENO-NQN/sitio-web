@@ -2,11 +2,6 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use sqlx::FromRow;
 
-pub(crate) const MAX_IMAGES: usize = 10;
-pub(crate) const MAX_IMAGE_SIZE: usize = 12 * 1024 * 1024;
-pub(crate) const VALID_IMAGE_TYPES: [&str; 4] =
-    ["image/jpeg", "image/png", "image/webp", "image/avif"];
-
 #[derive(Debug, Clone, Serialize, FromRow)]
 pub(crate) struct Noticia {
     pub(crate) id: i64,

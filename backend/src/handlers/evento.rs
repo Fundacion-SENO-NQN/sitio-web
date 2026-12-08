@@ -1,17 +1,14 @@
 use crate::{
     auth::{AuthUser, permissions::ADMIN_EVENTOS},
+    constants::media::{MAX_IMAGE_BYTES, MAX_IMAGES},
     error::{ApiError, ApiResult},
-    infra::{
-        image::convert_to_avif_blocking,
-        multipart::{read_field_bytes_limited, read_long_text, read_short_text},
-    },
+    handlers::multipart::{MediaRule, MultipartForm},
+    infra::{image::convert_to_avif_blocking, multipart::read_field_bytes_limited},
     models::evento::{
-        ChangeOrderEvento, CreateEvento, Evento, MAX_EVENT_IMAGES, MAX_IMAGE_BYTES, UpdateEvento,
-        build_create_url, build_url_patch,
+        ChangeOrderEvento, CreateEvento, Evento, UpdateEvento, build_create_url, build_url_patch,
     },
     services,
     state::AppState,
-    utils::validation::{normalize_nullable, validate_required_text},
 };
 use axum::{
     Json,
@@ -19,7 +16,6 @@ use axum::{
     http::StatusCode,
 };
 use std::sync::Arc;
-use tracing::warn;
 
 pub(crate) async fn get_all_eventos(
     State(state): State<Arc<AppState>>,
@@ -89,74 +85,30 @@ pub(crate) async fn delete_evento(
     Ok(Json(evento))
 }
 
+const EVENTO_MEDIA: fn(&AppState) -> MediaRule<'_> = |state| MediaRule::Avif {
+    state,
+    fields: &["image", "imagen", "images"],
+    max_count: MAX_IMAGES,
+    max_size: MAX_IMAGE_BYTES,
+    valid_types: None,
+    context: "Event",
+};
+
 async fn parse_create_multipart(
     state: &AppState,
-    mut multipart: Multipart,
+    multipart: Multipart,
 ) -> ApiResult<(CreateEvento, Vec<Vec<u8>>)> {
-    let mut titulo = String::new();
-    let mut descripcion = String::new();
-    let mut lugar: Option<String> = None;
-    let mut fecha: Option<String> = None;
-    let mut horario: Option<String> = None;
-    let mut url: Option<String> = None;
-    let mut url_titulo: Option<String> = None;
-    let mut avif_images: Vec<Vec<u8>> = Vec::new();
-    let mut media_permit = None;
-
-    while let Some(mut field) = multipart.next_field().await.map_err(|err| {
-        warn!(error = %err, "Invalid event multipart body");
-        ApiError::BadRequest("Cuerpo multiparte no válido.".into())
-    })? {
-        match field.name() {
-            Some("titulo") => {
-                titulo = read_short_text(&mut field, "Título inválido.").await?;
-            }
-            Some("descripcion") => {
-                descripcion = read_long_text(&mut field, "Descripción inválida.").await?;
-            }
-            Some("lugar") => {
-                lugar = normalize_nullable(read_short_text(&mut field, "Lugar inválido.").await?);
-            }
-            Some("fecha") => {
-                fecha = normalize_nullable(read_short_text(&mut field, "Fecha inválida.").await?);
-            }
-            Some("horario") => {
-                horario =
-                    normalize_nullable(read_short_text(&mut field, "Horario inválido.").await?);
-            }
-            Some("url") => {
-                url = normalize_nullable(read_short_text(&mut field, "URL inválida.").await?);
-            }
-            Some("url_titulo") => {
-                url_titulo = normalize_nullable(
-                    read_short_text(&mut field, "Título del enlace inválido.").await?,
-                );
-            }
-            Some("image") | Some("imagen") | Some("images") => {
-                read_event_image(state, &mut field, &mut avif_images, &mut media_permit).await?;
-            }
-            _ => {}
-        }
-    }
-    drop(media_permit);
-
-    let titulo = validate_required_text(titulo, "El título es requerido.")?;
-    let descripcion = validate_required_text(descripcion, "La descripción es requerida.")?;
-    if avif_images.is_empty() {
-        return Err(ApiError::BadRequest(
-            "Debe proporcionar al menos una imagen.".into(),
-        ));
-    }
-    let url_data = build_create_url(url, url_titulo)?;
+    let mut form = MultipartForm::parse(multipart, &["descripcion"], EVENTO_MEDIA(state)).await?;
+    let avif_images = form.require_images("Debe proporcionar al menos una imagen.")?;
 
     let data = CreateEvento {
-        titulo,
-        descripcion,
-        lugar,
-        fecha,
-        horario,
+        titulo: form.required_text("titulo", "El título es requerido.")?,
+        descripcion: form.required_text("descripcion", "La descripción es requerida.")?,
+        lugar: form.optional_text("lugar"),
+        fecha: form.optional_text("fecha"),
+        horario: form.optional_text("horario"),
         cant_img: avif_images.len() as i64,
-        url: url_data,
+        url: build_create_url(form.optional_text("url"), form.optional_text("url_titulo"))?,
     };
 
     Ok((data, avif_images))
@@ -164,71 +116,26 @@ async fn parse_create_multipart(
 
 async fn parse_patch_multipart(
     state: &AppState,
-    mut multipart: Multipart,
+    multipart: Multipart,
 ) -> ApiResult<(UpdateEvento, Vec<Vec<u8>>)> {
-    let mut update = UpdateEvento::default();
-    let mut url_was_sent = false;
-    let mut url_value: Option<String> = None;
-    let mut url_title_was_sent = false;
-    let mut url_title_value: Option<String> = None;
-    let mut avif_images: Vec<Vec<u8>> = Vec::new();
-    let mut media_permit = None;
+    let form = MultipartForm::parse(multipart, &["descripcion"], EVENTO_MEDIA(state)).await?;
 
-    while let Some(mut field) = multipart.next_field().await.map_err(|err| {
-        warn!(error = %err, "Invalid event multipart body");
-        ApiError::BadRequest("Cuerpo multiparte no válido.".into())
-    })? {
-        match field.name() {
-            Some("titulo") => {
-                let raw = read_short_text(&mut field, "Título inválido.").await?;
-                update.titulo = Some(validate_required_text(
-                    raw,
-                    "El título no puede estar vacío.",
-                )?);
-            }
-            Some("descripcion") => {
-                let raw = read_long_text(&mut field, "Descripción inválida.").await?;
-                update.descripcion = Some(validate_required_text(
-                    raw,
-                    "La descripción no puede estar vacía.",
-                )?);
-            }
-            Some("lugar") => {
-                update.lugar = Some(normalize_nullable(
-                    read_short_text(&mut field, "Lugar inválido.").await?,
-                ));
-            }
-            Some("fecha") => {
-                update.fecha = Some(normalize_nullable(
-                    read_short_text(&mut field, "Fecha inválida.").await?,
-                ));
-            }
-            Some("horario") => {
-                update.horario = Some(normalize_nullable(
-                    read_short_text(&mut field, "Horario inválido.").await?,
-                ));
-            }
-            Some("url") => {
-                url_was_sent = true;
-                url_value = normalize_nullable(read_short_text(&mut field, "URL inválida.").await?);
-            }
-            Some("url_titulo") => {
-                url_title_was_sent = true;
-                url_title_value = normalize_nullable(
-                    read_short_text(&mut field, "Título del enlace inválido.").await?,
-                );
-            }
-            Some("image") | Some("imagen") | Some("images") => {
-                read_event_image(state, &mut field, &mut avif_images, &mut media_permit).await?;
-            }
-            _ => {}
-        }
-    }
-    drop(media_permit);
+    let update = UpdateEvento {
+        titulo: form.patch_non_empty("titulo", "El título no puede estar vacío.")?,
+        descripcion: form.patch_non_empty("descripcion", "La descripción no puede estar vacía.")?,
+        lugar: form.patch_nullable("lugar"),
+        fecha: form.patch_nullable("fecha"),
+        horario: form.patch_nullable("horario"),
+        url: build_url_patch(
+            form.has("url"),
+            form.optional_text("url"),
+            form.has("url_titulo"),
+            form.optional_text("url_titulo"),
+        )?,
+        cant_img: None,
+    };
 
-    update.url = build_url_patch(url_was_sent, url_value, url_title_was_sent, url_title_value)?;
-
-    Ok((update, avif_images))
+    Ok((update, form.images))
 }
 
 async fn read_event_image(
@@ -237,9 +144,9 @@ async fn read_event_image(
     avif_images: &mut Vec<Vec<u8>>,
     media_permit: &mut Option<tokio::sync::OwnedSemaphorePermit>,
 ) -> ApiResult<()> {
-    if avif_images.len() >= MAX_EVENT_IMAGES {
+    if avif_images.len() >= MAX_IMAGES {
         return Err(ApiError::BadRequest(format!(
-            "Un evento puede tener como máximo {MAX_EVENT_IMAGES} imágenes.",
+            "Un evento puede tener como máximo {MAX_IMAGES} imágenes.",
         )));
     }
 

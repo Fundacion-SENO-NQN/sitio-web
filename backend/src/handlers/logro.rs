@@ -1,17 +1,15 @@
 use crate::{
     auth::{AuthUser, permissions::ADMIN_LOGROS},
+    constants::media::{MAX_IMAGE_BYTES, MAX_IMAGES},
     error::{ApiError, ApiResult},
-    infra::{
-        image::convert_to_avif_blocking,
-        multipart::{read_field_bytes_limited, read_long_text, read_short_text},
-    },
+    handlers::multipart::{MediaRule, MultipartForm},
+    infra::{image::convert_to_avif_blocking, multipart::read_field_bytes_limited},
     models::{
-        logro::{ChangeOrderLogro, Logro, MAX_LOGRO_IMAGE_BYTES, MAX_LOGRO_IMAGES, UpdateLogro},
+        logro::{ChangeOrderLogro, Logro, UpdateLogro},
         media::ProxyImageQuery,
     },
     services,
     state::AppState,
-    utils::validation::validate_required_text,
 };
 use axum::{
     Json,
@@ -21,7 +19,6 @@ use axum::{
     response::IntoResponse,
 };
 use std::sync::Arc;
-use tracing::warn;
 
 pub(crate) async fn get_all_logros(
     State(state): State<Arc<AppState>>,
@@ -104,81 +101,42 @@ pub(crate) async fn proxy_image(
     ))
 }
 
+const LOGRO_MEDIA: fn(&AppState) -> MediaRule<'_> = |state| MediaRule::Avif {
+    state,
+    fields: &["image", "imagen"],
+    max_count: MAX_IMAGES,
+    max_size: MAX_IMAGE_BYTES,
+    valid_types: None,
+    context: "Achievement",
+};
+
 async fn parse_create_multipart(
     state: &AppState,
-    mut multipart: Multipart,
+    multipart: Multipart,
 ) -> ApiResult<(String, String, Vec<Vec<u8>>)> {
-    let mut titulo = String::new();
-    let mut contenido = String::new();
-    let mut avif_images: Vec<Vec<u8>> = Vec::new();
-    let mut media_permit = None;
+    let mut form = MultipartForm::parse(multipart, &["contenido"], LOGRO_MEDIA(state)).await?;
 
-    while let Some(mut field) = multipart.next_field().await.map_err(|err| {
-        warn!(error = %err, "Invalid achievement multipart body");
-        ApiError::BadRequest("Cuerpo multiparte no válido.".into())
-    })? {
-        match field.name() {
-            Some("titulo") => {
-                titulo = read_short_text(&mut field, "Título inválido.").await?;
-            }
-            Some("contenido") => {
-                contenido = read_long_text(&mut field, "Contenido inválido.").await?;
-            }
-            Some("image") | Some("imagen") => {
-                read_logro_image(state, &mut field, &mut avif_images, &mut media_permit).await?;
-            }
-            _ => {}
-        }
-    }
-    drop(media_permit);
-
-    let titulo = validate_required_text(titulo, "El título es requerido.")?;
-    let contenido = validate_required_text(contenido, "El contenido es requerido.")?;
-    if avif_images.is_empty() {
-        return Err(ApiError::BadRequest(
-            "Al menos una imagen es requerida.".into(),
-        ));
-    }
+    let titulo = form.required_text("titulo", "El título es requerido.")?;
+    let contenido = form.required_text("contenido", "El contenido es requerido.")?;
+    let avif_images = form.require_images("Al menos una imagen es requerida.")?;
 
     Ok((titulo, contenido, avif_images))
 }
 
 async fn parse_patch_multipart(
     state: &AppState,
-    mut multipart: Multipart,
+    multipart: Multipart,
 ) -> ApiResult<(UpdateLogro, Vec<Vec<u8>>)> {
-    let mut update = UpdateLogro::default();
-    let mut avif_images: Vec<Vec<u8>> = Vec::new();
-    let mut media_permit = None;
+    let form = MultipartForm::parse(multipart, &["contenido"], LOGRO_MEDIA(state)).await?;
 
-    while let Some(mut field) = multipart.next_field().await.map_err(|err| {
-        warn!(error = %err, "Invalid achievement multipart body");
-        ApiError::BadRequest("Cuerpo multiparte no válido.".into())
-    })? {
-        match field.name() {
-            Some("titulo") => {
-                let raw = read_short_text(&mut field, "Título inválido.").await?;
-                update.titulo = Some(validate_required_text(
-                    raw,
-                    "El título no puede estar vacío.",
-                )?);
-            }
-            Some("contenido") => {
-                let raw = read_long_text(&mut field, "Contenido inválido.").await?;
-                update.contenido = Some(validate_required_text(
-                    raw,
-                    "El contenido no puede estar vacío.",
-                )?);
-            }
-            Some("image") | Some("imagen") => {
-                read_logro_image(state, &mut field, &mut avif_images, &mut media_permit).await?;
-            }
-            _ => {}
-        }
-    }
-    drop(media_permit);
+    let update = UpdateLogro {
+        titulo: form.patch_non_empty("titulo", "El título no puede estar vacío.")?,
+        contenido: form.patch_non_empty("contenido", "El contenido no puede estar vacío.")?,
+        orden: None,
+        image_count: None,
+    };
 
-    Ok((update, avif_images))
+    Ok((update, form.images))
 }
 
 async fn read_logro_image(
@@ -187,7 +145,7 @@ async fn read_logro_image(
     avif_images: &mut Vec<Vec<u8>>,
     media_permit: &mut Option<tokio::sync::OwnedSemaphorePermit>,
 ) -> ApiResult<()> {
-    if avif_images.len() >= MAX_LOGRO_IMAGES {
+    if avif_images.len() >= MAX_IMAGES {
         return Err(ApiError::BadRequest(
             "Se admiten como máximo 3 imágenes.".into(),
         ));
@@ -199,7 +157,7 @@ async fn read_logro_image(
 
     let raw_bytes = read_field_bytes_limited(
         field,
-        MAX_LOGRO_IMAGE_BYTES,
+        MAX_IMAGE_BYTES,
         "Imagen inválida.",
         "La imagen está vacía.",
         "La imagen supera el límite de 12 MB.",

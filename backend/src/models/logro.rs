@@ -8,9 +8,6 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::HashSet;
 
-pub(crate) const MAX_LOGRO_IMAGES: usize = 3;
-pub(crate) const MAX_LOGRO_IMAGE_BYTES: usize = 12 * 1024 * 1024;
-
 #[derive(Debug, Clone, Serialize, Deserialize, sqlx::FromRow)]
 pub(crate) struct Logro {
     pub(crate) id: i64,

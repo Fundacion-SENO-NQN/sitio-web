@@ -1,3 +1,5 @@
+use crate::constants::system::MAX_IDENTIFIER_LENGTH;
+
 /* ==========================================================
    METADATOS DE TABLAS
    ----------------------------------------------------------
@@ -325,9 +327,6 @@ impl Tabla {
    VALIDACIÓN DE IDENTIFICADORES (CONST)
 ========================================================== */
 
-/// Longitud máxima de un identificador en PostgreSQL (NAMEDATALEN - 1).
-const LONGITUD_MAXIMA_IDENTIFICADOR: usize = 63;
-
 /// Acepta sólo identificadores simples en minúscula: `[a-z_][a-z0-9_]*`.
 ///
 /// Esto excluye espacios, comillas, puntos y cualquier carácter capaz de
@@ -336,7 +335,7 @@ const LONGITUD_MAXIMA_IDENTIFICADOR: usize = 63;
 pub const fn es_identificador_valido(nombre: &str) -> bool {
     let bytes = nombre.as_bytes();
 
-    if bytes.is_empty() || bytes.len() > LONGITUD_MAXIMA_IDENTIFICADOR {
+    if bytes.is_empty() || bytes.len() > MAX_IDENTIFIER_LENGTH {
         return false;
     }
 

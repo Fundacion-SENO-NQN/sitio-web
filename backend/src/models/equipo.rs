@@ -2,8 +2,6 @@ use crate::{error::ApiResult, utils::validation::validate_order_entries};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
-pub(crate) const MAX_MEMBER_IMAGE_BYTES: usize = 12 * 1024 * 1024;
-
 #[derive(Serialize, Clone, Deserialize, Debug, sqlx::FromRow)]
 pub(crate) struct Equipo {
     pub(crate) id: i64,

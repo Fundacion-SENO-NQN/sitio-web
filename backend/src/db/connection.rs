@@ -1,16 +1,16 @@
-use crate::config::{read_bool_env, read_u32_env, read_u64_env, required_env};
+use crate::{
+    config::{read_bool_env, read_u32_env, read_u64_env, required_env},
+    constants::db::{
+        DEFAULT_ACQUIRE_TIMEOUT_SECONDS, DEFAULT_IDLE_TIMEOUT_SECONDS, DEFAULT_MAX_CONNECTIONS,
+        DEFAULT_MAX_LIFETIME_SECONDS, DEFAULT_SESSION_STATEMENT_CACHE,
+        SUPABASE_TRANSACTION_POOLER_PORT,
+    },
+};
 use sqlx::{
     PgPool,
     postgres::{PgConnectOptions, PgPoolOptions},
 };
 use std::{env, str::FromStr, time::Duration};
-
-const DEFAULT_MAX_CONNECTIONS: u32 = 5;
-const DEFAULT_ACQUIRE_TIMEOUT_SECONDS: u64 = 10;
-const DEFAULT_IDLE_TIMEOUT_SECONDS: u64 = 120;
-const DEFAULT_MAX_LIFETIME_SECONDS: u64 = 1800;
-const DEFAULT_SESSION_STATEMENT_CACHE: usize = 32;
-const SUPABASE_TRANSACTION_POOLER_PORT: u16 = 6543;
 
 pub(crate) async fn connect() -> Result<PgPool, Box<dyn std::error::Error + Send + Sync>> {
     let database_url = required_env("DATABASE_URL")?;

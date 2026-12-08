@@ -1,11 +1,9 @@
 use crate::{
     auth::{AuthUser, permissions::ADMIN_METODO_PAGO_DONACION},
-    error::{ApiError, ApiResult},
-    infra::multipart::{read_field_bytes_limited, read_long_text, read_short_text},
-    models::metodo_donacion::{
-        MAX_ICON_SIZE, MetodoDonacionMultipart, MetodoDonacionResponse, sanitize_svg,
-        validate_svg_file_metadata,
-    },
+    constants::media::MAX_ICON_SIZE,
+    error::ApiResult,
+    handlers::multipart::{MediaRule, MultipartForm},
+    models::metodo_donacion::{MetodoDonacionMultipart, MetodoDonacionResponse},
     services,
     state::AppState,
 };
@@ -15,7 +13,6 @@ use axum::{
     http::StatusCode,
 };
 use std::sync::Arc;
-use tracing::warn;
 
 pub(crate) async fn get_all_metodos_donacion(
     State(state): State<Arc<AppState>>,
@@ -75,40 +72,17 @@ pub(crate) async fn delete_metodo_donacion(
     Ok(Json(metodo))
 }
 
-async fn parse_multipart(mut multipart: Multipart) -> ApiResult<MetodoDonacionMultipart> {
-    let mut result = MetodoDonacionMultipart::default();
+async fn parse_multipart(multipart: Multipart) -> ApiResult<MetodoDonacionMultipart> {
+    let media = MediaRule::Svg {
+        fields: &["icon", "icono"],
+        max_size: MAX_ICON_SIZE,
+    };
+    let form = MultipartForm::parse(multipart, &["descripcion", "informacion"], media).await?;
 
-    while let Some(mut field) = multipart.next_field().await.map_err(|err| {
-        warn!(error = %err, "Invalid donation method multipart body");
-        ApiError::BadRequest("Cuerpo multiparte no válido.".into())
-    })? {
-        match field.name() {
-            Some("nombre") => {
-                result.nombre = Some(read_short_text(&mut field, "Nombre inválido.").await?);
-            }
-            Some("descripcion") => {
-                result.descripcion =
-                    Some(read_long_text(&mut field, "Descripción inválida.").await?);
-            }
-            Some("informacion") => {
-                result.informacion_json =
-                    Some(read_long_text(&mut field, "Información inválida.").await?);
-            }
-            Some("icon") | Some("icono") => {
-                validate_svg_file_metadata(field.file_name(), field.content_type())?;
-                let bytes = read_field_bytes_limited(
-                    &mut field,
-                    MAX_ICON_SIZE,
-                    "No se pudo leer el ícono SVG.",
-                    "El archivo SVG está vacío.",
-                    "El ícono SVG no puede superar los 512 KB.",
-                )
-                .await?;
-                result.icon = Some(sanitize_svg(&bytes)?);
-            }
-            _ => {}
-        }
-    }
-
-    Ok(result)
+    Ok(MetodoDonacionMultipart {
+        nombre: form.raw_text("nombre"),
+        descripcion: form.raw_text("descripcion"),
+        informacion_json: form.raw_text("informacion"),
+        icon: form.svg,
+    })
 }

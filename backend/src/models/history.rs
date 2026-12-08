@@ -1,12 +1,11 @@
-use crate::error::{ApiError, ApiResult};
+use crate::{
+    constants::history::{DEFAULT_HISTORY_LIMIT, MAX_HISTORY_LIMIT, MAX_HISTORY_SEARCH_LEN},
+    error::{ApiError, ApiResult},
+};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use std::fmt;
-
-pub const DEFAULT_HISTORY_LIMIT: i64 = 30;
-pub const MAX_HISTORY_LIMIT: i64 = 100;
-pub const MAX_HISTORY_SEARCH_LEN: usize = 200;
 
 /* ==========================================================
    HTTP METHOD

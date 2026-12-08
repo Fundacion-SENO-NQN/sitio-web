@@ -9,6 +9,7 @@ pub(crate) mod logro;
 pub(crate) mod logro_fav;
 pub(crate) mod maintenance;
 pub(crate) mod metodo_donacion;
+pub(crate) mod multipart;
 pub(crate) mod noticia;
 pub(crate) mod password_reset;
 pub(crate) mod profile;

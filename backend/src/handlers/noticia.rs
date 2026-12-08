@@ -1,16 +1,11 @@
 use crate::{
     auth::{AuthUser, permissions::ADMIN_NOTICIAS},
-    error::{ApiError, ApiResult},
-    infra::{
-        image::convert_to_avif_blocking,
-        multipart::{read_field_bytes_limited, read_long_text, read_short_text},
-    },
+    constants::media::{MAX_IMAGE_BYTES, MAX_IMAGES, VALID_IMAGE_TYPES},
+    error::ApiResult,
+    handlers::multipart::{MediaRule, MultipartForm},
     models::{
         media::ProxyImageQuery,
-        noticia::{
-            ChangeOrderNoticia, MAX_IMAGE_SIZE, MAX_IMAGES, Noticia, NoticiaMultipart,
-            VALID_IMAGE_TYPES,
-        },
+        noticia::{ChangeOrderNoticia, Noticia, NoticiaMultipart},
     },
     services,
     state::AppState,
@@ -98,71 +93,21 @@ pub(crate) async fn change_order(
     Ok(StatusCode::NO_CONTENT)
 }
 
-async fn parse_multipart(
-    state: &AppState,
-    mut multipart: Multipart,
-) -> ApiResult<NoticiaMultipart> {
-    let mut payload = NoticiaMultipart::default();
-    let mut media_permit = None;
+async fn parse_multipart(state: &AppState, multipart: Multipart) -> ApiResult<NoticiaMultipart> {
+    let media = MediaRule::Avif {
+        state,
+        fields: &["images", "imagenes", "image"],
+        max_count: MAX_IMAGES,
+        max_size: MAX_IMAGE_BYTES,
+        valid_types: Some(&VALID_IMAGE_TYPES),
+        context: "News",
+    };
+    let form = MultipartForm::parse(multipart, &["contenido"], media).await?;
 
-    while let Some(mut field) = multipart
-        .next_field()
-        .await
-        .map_err(|_| ApiError::BadRequest(String::from("El formulario multipart no es válido.")))?
-    {
-        match field.name() {
-            Some("titulo") => {
-                payload.titulo =
-                    Some(read_short_text(&mut field, "El campo titulo no es válido.").await?);
-            }
-            Some("contenido") => {
-                payload.contenido =
-                    Some(read_long_text(&mut field, "El campo contenido no es válido.").await?);
-            }
-            Some("fecha") => {
-                payload.fecha =
-                    Some(read_short_text(&mut field, "El campo fecha no es válido.").await?);
-            }
-            Some("images") | Some("imagenes") | Some("image") => {
-                if payload.images.len() >= MAX_IMAGES {
-                    return Err(ApiError::BadRequest(format!(
-                        "Se permiten como máximo {MAX_IMAGES} imágenes.",
-                    )));
-                }
-
-                if let Some(content_type) = field.content_type()
-                    && !VALID_IMAGE_TYPES.contains(&content_type)
-                {
-                    return Err(ApiError::BadRequest(String::from(
-                        "Una de las imágenes tiene un formato no permitido.",
-                    )));
-                }
-
-                if media_permit.is_none() {
-                    media_permit = Some(state.acquire_media_slot().await?);
-                }
-
-                let raw_bytes = read_field_bytes_limited(
-                    &mut field,
-                    MAX_IMAGE_SIZE,
-                    "No se pudo leer una de las imágenes.",
-                    "Una de las imágenes está vacía.",
-                    "Una de las imágenes supera el límite de 12 MB.",
-                )
-                .await?;
-
-                let avif = convert_to_avif_blocking(
-                    raw_bytes,
-                    "News",
-                    "Una de las imágenes no es válida.",
-                )
-                .await?;
-
-                payload.images.push(avif);
-            }
-            _ => {}
-        }
-    }
-
-    Ok(payload)
+    Ok(NoticiaMultipart {
+        titulo: form.raw_text("titulo"),
+        contenido: form.raw_text("contenido"),
+        fecha: form.raw_text("fecha"),
+        images: form.images,
+    })
 }

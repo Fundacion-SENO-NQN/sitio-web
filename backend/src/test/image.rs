@@ -1,4 +1,7 @@
-use crate::infra::image::{MAX_INPUT_WIDTH, convert_to_avif, convert_to_instagram_jpeg};
+use crate::{
+    constants::avif::MAX_INPUT_WIDTH,
+    infra::image::{convert_to_avif, convert_to_instagram_jpeg},
+};
 use image::{
     DynamicImage, ImageBuffer, ImageError, ImageFormat, ImageReader, Rgb, Rgba,
     codecs::jpeg::JpegEncoder,

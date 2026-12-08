@@ -1,10 +1,10 @@
 use crate::{
+    constants::donation_methods::{MAX_METHOD_DESCRIPTION_LENGTH, MAX_METHOD_NAME_LENGTH},
     error::{ApiError, ApiResult},
     models::{
         history::{HistoryMethod, to_json, to_json_with_flag},
         metodo_donacion::{
-            CreateInformacionDonacionRequest, CreateMetodoDonacionRequest,
-            MAX_METHOD_DESCRIPTION_LENGTH, MAX_METHOD_NAME_LENGTH, MetodoDonacionMultipart,
+            CreateInformacionDonacionRequest, CreateMetodoDonacionRequest, MetodoDonacionMultipart,
             MetodoDonacionResponse, PatchInformacionDonacionRequest, PatchMetodoDonacionRequest,
             donation_method_icon_key, validate_create_information, validate_patch_information,
         },

@@ -1,8 +1,8 @@
-use crate::error::{ApiError, ApiResult};
+use crate::{
+    constants::multipart::{MAX_LONG_TEXT_FIELD_BYTES, MAX_SHORT_TEXT_FIELD_BYTES},
+    error::{ApiError, ApiResult},
+};
 use axum::extract::multipart::Field;
-
-pub(crate) const MAX_SHORT_TEXT_FIELD_BYTES: usize = 64 * 1024;
-pub(crate) const MAX_LONG_TEXT_FIELD_BYTES: usize = 256 * 1024;
 
 /// Reads a multipart file field incrementally by chunks, rejecting oversized
 /// payloads before buffering the entire file and avoiding intermediate

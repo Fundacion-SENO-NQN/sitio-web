@@ -1,5 +1,8 @@
 use super::user::UserResponse;
-use crate::error::{ApiError, ApiResult};
+use crate::{
+    constants::system::MAX_SETTINGS_BYTES,
+    error::{ApiError, ApiResult},
+};
 use serde::{Deserialize, Serialize};
 use validator::ValidateEmail;
 
@@ -72,8 +75,6 @@ pub struct ProfileUpdated {
     pub reauthenticate: bool,
 }
 
-pub const MAX_PROFILE_SETTINGS_BYTES: usize = 4096;
-
 pub fn validate_profile_settings(value: serde_json::Value) -> ApiResult<serde_json::Value> {
     let Some(map) = value.as_object() else {
         return Err(ApiError::BadRequest(
@@ -102,7 +103,7 @@ pub fn validate_profile_settings(value: serde_json::Value) -> ApiResult<serde_js
         ApiError::BadRequest("No se pudo procesar la configuración del perfil.".into())
     })?;
 
-    if serialized.len() > MAX_PROFILE_SETTINGS_BYTES {
+    if serialized.len() > MAX_SETTINGS_BYTES {
         return Err(ApiError::BadRequest(
             "La configuración del perfil excede el tamaño máximo permitido.".into(),
         ));
@@ -132,7 +133,7 @@ mod tests {
 
         let oversized = json!({
             "bingo": {
-                "data": "x".repeat(MAX_PROFILE_SETTINGS_BYTES + 1)
+                "data": "x".repeat(MAX_SETTINGS_BYTES + 1)
             }
         });
         assert!(validate_profile_settings(oversized).is_err());
