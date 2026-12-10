@@ -98,7 +98,3 @@ fn profile_error(error: sqlx::Error) -> ApiError {
     }
     ApiError::from(error)
 }
-
-#[cfg(test)]
-#[path = "profile_tests.rs"]
-mod tests;

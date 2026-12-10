@@ -57,3 +57,15 @@ pub(crate) mod multipart {
     pub(crate) const MAX_SHORT_TEXT_FIELD_BYTES: usize = 64 * 1024;
     pub(crate) const MAX_LONG_TEXT_FIELD_BYTES: usize = 256 * 1024;
 }
+
+pub(crate) mod body {
+    pub(crate) const MAX_BODY_MB: usize = 1024 * 1024;
+    pub(crate) const MAX_BODY_SMALL: usize = 13 * MAX_BODY_MB;
+    pub(crate) const MAX_BODY_MEDIUM: usize = 37 * MAX_BODY_MB;
+    pub(crate) const MAX_BODY_LARGE: usize = 122 * MAX_BODY_MB;
+    pub(crate) const MAX_BODY_XLARGE: usize = 125 * MAX_BODY_MB;
+}
+
+pub(crate) mod noticia {
+    pub(crate) const LATEST_NEWS_LIMIT: i64 = 4;
+}

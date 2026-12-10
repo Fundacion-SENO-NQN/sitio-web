@@ -1,8 +1,13 @@
 use crate::{
-    auth::{AuthUser, permissions::ADMIN_BINGOS}, error::ApiResult, handlers::multipart::{MediaRule, MultipartForm}, models::bingo::{
+    auth::{AuthUser, permissions::ADMIN_BINGOS},
+    error::ApiResult,
+    handlers::multipart::{MediaRule, MultipartForm},
+    models::bingo::{
         Bingo, CreateBingo, UpdateBingo, parse_bool, parse_late_payment_notice, parse_nro_bingo,
         parse_quotes, parse_start_month,
-    }, services, state::AppState,
+    },
+    services,
+    state::AppState,
 };
 use axum::{
     Json,

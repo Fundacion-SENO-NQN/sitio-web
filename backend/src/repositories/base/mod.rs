@@ -30,7 +30,3 @@ pub(crate) use sql::{
 };
 #[allow(unused_imports)]
 pub(crate) use types::{CriteriosOrden, DireccionOrden, Entidad, Ordenamiento, ValorColumna};
-
-#[cfg(test)]
-#[path = "../base_tests.rs"]
-mod tests;

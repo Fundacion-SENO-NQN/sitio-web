@@ -1,5 +1,15 @@
-use super::*;
-use crate::models::tabla::{Columna, Tabla, TipoColumna};
+use crate::{
+    models::tabla::{Columna, Tabla, TipoColumna},
+    repositories::base::{
+        ConsultaInsert, ConsultaSelect, ConsultaUpdate, ErrorConsulta, Ordenamiento,
+        lista_columnas, sql_actualizar_coalesce_con_timestamp_por_id,
+        sql_actualizar_coalesce_por_id, sql_actualizar_directo_por_id, sql_asignar_orden,
+        sql_bloquear_tabla, sql_contar, sql_eliminar_por_id, sql_existe_por_id, sql_insertar,
+        sql_insertar_retornando, sql_obtener_con_limite, sql_obtener_donde, sql_obtener_por_id,
+        sql_obtener_todos, sql_orden_maximo, sql_ordenes_para_actualizar,
+        sql_ordenes_posteriores_para_actualizar,
+    },
+};
 
 static PRUEBA_TABLA: Tabla = Tabla::nueva(
     "usuarios_test",

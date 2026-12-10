@@ -9,9 +9,7 @@ use crate::{
         tablas::{INFORMACION_DONACION, METODO_DONACION},
     },
 };
-
 use sqlx::{AssertSqlSafe, FromRow, PgPool, Postgres, Transaction};
-
 use std::collections::{HashMap, HashSet};
 
 static COLUMNAS_METODO_INSERT: &[&str] = &["nombre", "descripcion"];

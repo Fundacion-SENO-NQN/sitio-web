@@ -1,6 +1,70 @@
-use super::*;
-use crate::{auth::password, repositories::user};
+use crate::{
+    auth::password, constants::system::MAX_SETTINGS_BYTES, error::ApiError, models::profile::{UpdateProfile, validate_profile_settings}, repositories::{profile::{change_password, update}, user},
+};
+use serde_json::json;
 use sqlx::{AssertSqlSafe, postgres::PgPoolOptions};
+
+#[test]
+fn profile_settings_validates_object_sections_and_limits() {
+    let valid = json!({
+        "bingo": {
+            "columns": ["nro", "name", "quotes"]
+        }
+    });
+    assert!(validate_profile_settings(valid).is_ok());
+
+    assert!(validate_profile_settings(json!(["not-an-object"])).is_err());
+    assert!(validate_profile_settings(json!({"": {}})).is_err());
+    assert!(validate_profile_settings(json!({"bad key": {}})).is_err());
+    assert!(validate_profile_settings(json!({"bingo": "not-an-object"})).is_err());
+
+    let oversized = json!({
+        "bingo": {
+            "data": "x".repeat(MAX_SETTINGS_BYTES + 1)
+        }
+    });
+    assert!(validate_profile_settings(oversized).is_err());
+}
+
+#[test]
+fn profile_rejects_privileged_fields_and_invalid_data() {
+    let valid = json!({"username":" ana ","email":"ana@example.org","name":" Ana ",
+            "last_name":"Pérez","current_password":" secret "});
+    let normalized = serde_json::from_value::<UpdateProfile>(valid.clone())
+        .unwrap()
+        .normalize_and_validate()
+        .unwrap();
+    assert_eq!(normalized.username, "ana");
+    assert_eq!(normalized.name, "Ana");
+    assert_eq!(normalized.current_password, " secret ");
+    for field in [
+        "id",
+        "user_id",
+        "role_id",
+        "active",
+        "auth_version",
+        "password_hash",
+    ] {
+        let mut value = valid.clone();
+        value[field] = json!(1);
+        assert!(serde_json::from_value::<UpdateProfile>(value).is_err());
+    }
+    for (field, value) in [
+        ("username", "a b"),
+        ("email", "invalid"),
+        ("name", " "),
+        ("current_password", ""),
+    ] {
+        let mut request = valid.clone();
+        request[field] = json!(value);
+        assert!(
+            serde_json::from_value::<UpdateProfile>(request)
+                .unwrap()
+                .normalize_and_validate()
+                .is_err()
+        );
+    }
+}
 
 /// Runs in a generated schema of an explicitly supplied disposable database.
 #[tokio::test]

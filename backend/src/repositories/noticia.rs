@@ -1,14 +1,13 @@
-use std::collections::HashSet;
-
-use sqlx::{AssertSqlSafe, PgPool};
-
 use crate::{
+    constants::noticia::LATEST_NEWS_LIMIT,
     models::noticia::{ChangeOrderNoticia, Noticia, UpdateNoticia},
     repositories::{
         base::{self, Ordenamiento},
         tablas::NOTICIAS,
     },
 };
+use sqlx::{AssertSqlSafe, PgPool};
+use std::collections::HashSet;
 
 const NOTICIAS_ORDER_LOCK: i64 = 982_451_653;
 
@@ -317,8 +316,6 @@ pub enum ChangeOrderError {
 /* ==========================================================
    OBTENER ÚLTIMAS NOTICIAS
 ========================================================== */
-
-const LATEST_NEWS_LIMIT: i64 = 4;
 
 pub async fn get_latest(pool: &PgPool) -> Result<Vec<Noticia>, sqlx::Error> {
     base::obtener_con_limite::<Noticia>(
