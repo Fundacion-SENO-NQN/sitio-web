@@ -1,14 +1,31 @@
+use crate::{
+    auth::permissions::UPLOAD_IMG_DONATION,
+    config::optional_trimmed_env,
+    error::{ApiError, ApiResult},
+    infra::r2::R2Storage,
+    models::{
+        history::HistoryMethod,
+        instagram::{
+            InstagramCallback, InstagramConnectUrl, InstagramConnection,
+            InstagramMaintenanceOutcome, InstagramStatus, PublishOutcome,
+        },
+    },
+    repositories::{self, instagram as repository},
+    state::AppState,
+};
 use aes_gcm::{Aes256Gcm, KeyInit, Nonce, aead::Aead};
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use reqwest::{Client, Url};
-use serde::{Deserialize, Serialize};
-use sqlx::{PgPool, Row};
+use serde::Deserialize;
+use serde_json::json;
+use sqlx::PgPool;
 use std::{env, time::Duration};
 use tokio::time::sleep;
+use tracing::{error, info, warn};
 use uuid::Uuid;
 
 #[derive(Clone)]
-pub struct InstagramService {
+pub(crate) struct InstagramService {
     client: Client,
     app_id: String,
     app_secret: String,
@@ -20,50 +37,31 @@ pub struct InstagramService {
     key: [u8; 32],
 }
 
-#[derive(Debug, Clone, Serialize)]
-pub struct InstagramMaintenanceOutcome {
-    pub token_checked: bool,
-    pub token_connected: bool,
-    pub token_refreshed: bool,
-    pub token_error: Option<String>,
-    pub temp_batches_scanned: usize,
-    pub temp_batches_cleaned: usize,
-}
-
 #[derive(Deserialize)]
 struct Token {
     access_token: String,
     expires_in: Option<i64>,
 }
+
 #[derive(Deserialize)]
 struct Profile {
     id: Option<String>,
     user_id: Option<String>,
     username: String,
 }
+
 #[derive(Deserialize)]
 struct Id {
     id: String,
 }
+
 #[derive(Deserialize)]
 struct Container {
     status_code: String,
 }
 
-pub struct Connection {
-    pub user_id: String,
-    pub username: String,
-    pub token: String,
-    pub expires_at: DateTime<Utc>,
-}
-
-pub struct PublishOutcome {
-    pub id: String,
-    pub comments_warning: bool,
-}
-
 impl InstagramService {
-    pub fn from_env() -> Result<Self, Box<dyn std::error::Error>> {
+    pub(crate) fn from_env() -> Result<Self, Box<dyn std::error::Error + Send + Sync>> {
         let raw = hex::decode(env::var("SOCIAL_TOKEN_KEY")?)?;
         let key: [u8; 32] = raw
             .try_into()
@@ -85,27 +83,7 @@ impl InstagramService {
         {
             return Err("INSTAGRAM_API_VERSION inválida".into());
         }
-        let graph_root = match env::var("INSTAGRAM_GRAPH_BASE_URL")
-            .ok()
-            .map(|value| value.trim().trim_end_matches('/').to_owned())
-            .filter(|value| !value.is_empty())
-        {
-            Some(custom) => {
-                let parsed = Url::parse(&custom)
-                    .map_err(|_| "INSTAGRAM_GRAPH_BASE_URL no es una URL válida")?;
-                let local = matches!(parsed.host_str(), Some("localhost" | "127.0.0.1" | "[::1]"));
-                let is_official =
-                    parsed.scheme() == "https" && parsed.host_str() == Some("graph.instagram.com");
-                if !(is_official || (parsed.scheme() == "http" && local)) {
-                    return Err(
-                        "INSTAGRAM_GRAPH_BASE_URL solo admite https://graph.instagram.com o http://localhost"
-                            .into(),
-                    );
-                }
-                custom
-            }
-            None => "https://graph.instagram.com".to_owned(),
-        };
+        let graph_root = resolve_graph_root()?;
         Ok(Self {
             client: Client::builder().timeout(Duration::from_secs(30)).build()?,
             app_id: env::var("INSTAGRAM_APP_ID")?,
@@ -119,15 +97,15 @@ impl InstagramService {
         })
     }
 
-    pub fn return_uri(&self, status: &str) -> String {
+    pub(crate) fn return_uri(&self, status: &str) -> String {
         format!("{}?instagram={status}", self.return_uri)
     }
 
-    pub fn image_url(&self, key: &str) -> String {
+    pub(crate) fn image_url(&self, key: &str) -> String {
         format!("{}/{key}", self.public_image_url)
     }
 
-    pub fn authorization_url(&self, state: &str) -> Result<String, String> {
+    pub(crate) fn authorization_url(&self, state: &str) -> Result<String, String> {
         let mut url =
             Url::parse("https://www.instagram.com/oauth/authorize").map_err(|e| e.to_string())?;
         url.query_pairs_mut()
@@ -148,7 +126,7 @@ impl InstagramService {
         Err(format!("Instagram devolvió HTTP {code}"))
     }
 
-    pub async fn exchange(
+    pub(crate) async fn exchange(
         &self,
         code: &str,
     ) -> Result<(String, String, String, DateTime<Utc>), String> {
@@ -168,12 +146,11 @@ impl InstagramService {
         let short: Token = self
             .checked(response)
             .await
-            .map_err(|error| {
-                format!("falló el intercambio del código por el token corto: {error}")
-            })?
+            .map_err(|err| format!("falló el intercambio del código por el token corto: {err}"))?
             .json()
             .await
             .map_err(|e| format!("respuesta inválida para el token corto: {e}"))?;
+
         let response = self
             .client
             .get(format!("{}/access_token", self.graph_root))
@@ -188,12 +165,11 @@ impl InstagramService {
         let long: Token = self
             .checked(response)
             .await
-            .map_err(|error| {
-                format!("falló el intercambio por el token de larga duración: {error}")
-            })?
+            .map_err(|err| format!("falló el intercambio por el token de larga duración: {err}"))?
             .json()
             .await
             .map_err(|e| format!("respuesta inválida para el token de larga duración: {e}"))?;
+
         let response = self
             .client
             .get(format!("{}/me", self.graph))
@@ -205,10 +181,11 @@ impl InstagramService {
         let profile: Profile = self
             .checked(response)
             .await
-            .map_err(|error| format!("falló la consulta del perfil de Instagram: {error}"))?
+            .map_err(|err| format!("falló la consulta del perfil de Instagram: {err}"))?
             .json()
             .await
             .map_err(|e| format!("respuesta inválida para el perfil de Instagram: {e}"))?;
+
         let id = profile
             .user_id
             .or(profile.id)
@@ -221,7 +198,7 @@ impl InstagramService {
         Ok((id, profile.username, long.access_token, expires))
     }
 
-    pub fn encrypt(&self, token: &str) -> Result<String, String> {
+    pub(crate) fn encrypt(&self, token: &str) -> Result<String, String> {
         let nonce_bytes = Uuid::new_v4().into_bytes();
         let cipher = Aes256Gcm::new_from_slice(&self.key).map_err(|e| e.to_string())?;
         let ciphertext = cipher
@@ -245,22 +222,29 @@ impl InstagramService {
         String::from_utf8(plain).map_err(|e| e.to_string())
     }
 
-    pub async fn connection(&self, db: &PgPool) -> Result<Option<Connection>, String> {
-        let row = sqlx::query("SELECT external_user_id, username, access_token_enc, expires_at FROM social_connections WHERE platform = 'instagram'")
-            .fetch_optional(db).await.map_err(|e| e.to_string())?;
-        let Some(row) = row else {
+    pub(crate) async fn connection(
+        &self,
+        db: &PgPool,
+    ) -> Result<Option<InstagramConnection>, String> {
+        let stored = repository::get_connection(db)
+            .await
+            .map_err(|e| e.to_string())?;
+        let Some(stored) = stored else {
             return Ok(None);
         };
-        let mut connection = Connection {
-            user_id: row.get("external_user_id"),
-            username: row.get("username"),
-            token: self.decrypt(row.get("access_token_enc"))?,
-            expires_at: row.get("expires_at"),
+
+        let mut connection = InstagramConnection {
+            user_id: stored.external_user_id,
+            username: stored.username,
+            token: self.decrypt(&stored.access_token_enc)?,
+            expires_at: stored.expires_at,
         };
+
         let now = Utc::now();
         if connection.expires_at <= now {
             return Err("La conexión de Instagram venció; volvé a conectarla".into());
         }
+
         // A token must be at least 24 hours old to be refreshed.
         if connection.expires_at < now + ChronoDuration::days(7) {
             let response = self
@@ -276,23 +260,23 @@ impl InstagramService {
             let refreshed: Token = self
                 .checked(response)
                 .await
-                .map_err(|error| format!("falló la renovación del token de Instagram: {error}"))?
+                .map_err(|err| format!("falló la renovación del token de Instagram: {err}"))?
                 .json()
                 .await
                 .map_err(|e| format!("respuesta inválida al renovar el token: {e}"))?;
             let encrypted = self.encrypt(&refreshed.access_token)?;
             let expires =
                 now + ChronoDuration::seconds(refreshed.expires_in.ok_or("Falta expires_in")?);
-            sqlx::query("UPDATE social_connections SET access_token_enc=$1, expires_at=$2, updated_at=NOW() WHERE platform='instagram' AND access_token_enc=$3")
-                .bind(encrypted).bind(expires).bind(row.get::<String, _>("access_token_enc"))
-                .execute(db).await.map_err(|e| e.to_string())?;
+            repository::update_refreshed_token(db, &encrypted, expires, &stored.access_token_enc)
+                .await
+                .map_err(|e| e.to_string())?;
             connection.token = refreshed.access_token;
             connection.expires_at = expires;
         }
         Ok(Some(connection))
     }
 
-    async fn create(
+    async fn create_media(
         &self,
         user: &str,
         token: &str,
@@ -315,7 +299,7 @@ impl InstagramService {
         Ok(id.id)
     }
 
-    async fn ready(&self, id: &str, token: &str) -> Result<(), String> {
+    async fn wait_until_ready(&self, id: &str, token: &str) -> Result<(), String> {
         for _ in 0..30 {
             let response = self
                 .client
@@ -345,9 +329,9 @@ impl InstagramService {
         Err("Instagram todavía no terminó de procesar la publicación".into())
     }
 
-    pub async fn publish(
+    pub(crate) async fn publish(
         &self,
-        connection: &Connection,
+        connection: &InstagramConnection,
         urls: &[String],
         caption: &str,
         comments: bool,
@@ -355,32 +339,33 @@ impl InstagramService {
         if urls.is_empty() || urls.len() > 10 {
             return Err("Instagram requiere entre 1 y 10 fotos".into());
         }
-        let id = if urls.len() == 1 {
+
+        let container_id = if urls.len() == 1 {
             let id = self
-                .create(
+                .create_media(
                     &connection.user_id,
                     &connection.token,
                     &[("image_url", &urls[0]), ("caption", caption)],
                 )
                 .await?;
-            self.ready(&id, &connection.token).await?;
+            self.wait_until_ready(&id, &connection.token).await?;
             id
         } else {
-            let mut children = Vec::new();
+            let mut children = Vec::with_capacity(urls.len());
             for url in urls {
                 let id = self
-                    .create(
+                    .create_media(
                         &connection.user_id,
                         &connection.token,
                         &[("image_url", url), ("is_carousel_item", "true")],
                     )
                     .await?;
-                self.ready(&id, &connection.token).await?;
+                self.wait_until_ready(&id, &connection.token).await?;
                 children.push(id);
             }
             let joined = children.join(",");
             let id = self
-                .create(
+                .create_media(
                     &connection.user_id,
                     &connection.token,
                     &[
@@ -390,9 +375,10 @@ impl InstagramService {
                     ],
                 )
                 .await?;
-            self.ready(&id, &connection.token).await?;
+            self.wait_until_ready(&id, &connection.token).await?;
             id
         };
+
         let response = self
             .client
             .post(format!(
@@ -400,7 +386,7 @@ impl InstagramService {
                 self.graph, connection.user_id
             ))
             .bearer_auth(&connection.token)
-            .form(&[("creation_id", id.as_str())])
+            .form(&[("creation_id", container_id.as_str())])
             .send()
             .await
             .map_err(|e| e.to_string())?;
@@ -410,6 +396,7 @@ impl InstagramService {
             .json()
             .await
             .map_err(|e| e.to_string())?;
+
         let mut comments_warning = false;
         if !comments {
             let response = self
@@ -419,10 +406,11 @@ impl InstagramService {
                 .form(&[("comment_enabled", "false")])
                 .send()
                 .await;
-            if !response.is_ok_and(|response| response.status().is_success()) {
+            if !response.is_ok_and(|res| res.status().is_success()) {
                 comments_warning = true;
             }
         }
+
         Ok(PublishOutcome {
             id: published.id,
             comments_warning,
@@ -432,18 +420,15 @@ impl InstagramService {
     /// Runs idempotent Instagram maintenance:
     /// 1. Refreshes the long-lived token if it expires within 7 days.
     /// 2. Deletes expired temporary R2 JPEGs (>48h old) and marks rows cleaned.
-    pub async fn run_maintenance(
+    pub(crate) async fn run_maintenance(
         &self,
         db: &PgPool,
-        r2: &crate::utils::r2::R2Storage,
+        r2: &R2Storage,
     ) -> InstagramMaintenanceOutcome {
-        let before_expires: Option<DateTime<Utc>> = sqlx::query_scalar(
-            "SELECT expires_at FROM social_connections WHERE platform = 'instagram'",
-        )
-        .fetch_optional(db)
-        .await
-        .ok()
-        .flatten();
+        let before_expires = repository::get_connection_expires_at(db)
+            .await
+            .ok()
+            .flatten();
 
         let (token_connected, token_refreshed, token_error) = match self.connection(db).await {
             Ok(Some(conn)) => {
@@ -451,46 +436,27 @@ impl InstagramService {
                 (true, refreshed, None)
             }
             Ok(None) => (false, false, None),
-            Err(error) => {
-                eprintln!("Instagram token refresh check failed: {error}");
-                (false, false, Some(error))
+            Err(err) => {
+                error!(error = %err, "Instagram token refresh check failed");
+                (false, false, Some(err))
             }
         };
-
-        // Containers expire; a two-day grace period covers ambiguous Meta responses.
-        let old_ids = sqlx::query_scalar::<_, Uuid>(
-            "SELECT request_id
-             FROM instagram_publications
-             WHERE temp_cleaned_at IS NULL
-               AND created_at < now() - interval '48 hours'
-             LIMIT 100",
-        )
-        .fetch_all(db)
-        .await;
 
         let mut temp_batches_scanned = 0usize;
         let mut temp_batches_cleaned = 0usize;
 
-        if let Ok(old_ids) = old_ids {
+        if let Ok(old_ids) = repository::find_stale_temp_publications(db).await {
             temp_batches_scanned = old_ids.len();
             for id in old_ids {
                 let keys: Vec<String> = (0..10)
                     .map(|index| format!("instagram-temp/{id}/{index}.jpg"))
                     .collect();
-                if r2.delete_objects(&keys).await.is_ok() {
-                    let updated = sqlx::query(
-                        "UPDATE instagram_publications
-                         SET temp_cleaned_at = now(),
-                             status = CASE WHEN status = 'processing' THEN 'unknown' ELSE status END
-                         WHERE request_id = $1
-                           AND temp_cleaned_at IS NULL",
-                    )
-                    .bind(id)
-                    .execute(db)
-                    .await;
-                    if updated.is_ok() {
-                        temp_batches_cleaned += 1;
-                    }
+                if r2.delete_objects(&keys).await.is_ok()
+                    && repository::mark_stale_publication_cleaned(db, id)
+                        .await
+                        .is_ok()
+                {
+                    temp_batches_cleaned += 1;
                 }
             }
         }
@@ -504,6 +470,176 @@ impl InstagramService {
             temp_batches_cleaned,
         }
     }
+}
+
+fn resolve_graph_root() -> Result<String, Box<dyn std::error::Error + Send + Sync>> {
+    let Some(custom) = optional_trimmed_env("INSTAGRAM_GRAPH_BASE_URL")
+        .map(|value| value.trim_end_matches('/').to_owned())
+        .filter(|value| !value.is_empty())
+    else {
+        return Ok("https://graph.instagram.com".to_owned());
+    };
+
+    let parsed =
+        Url::parse(&custom).map_err(|_| "INSTAGRAM_GRAPH_BASE_URL no es una URL válida")?;
+    let local = matches!(parsed.host_str(), Some("localhost" | "127.0.0.1" | "[::1]"));
+    let is_official =
+        parsed.scheme() == "https" && parsed.host_str() == Some("graph.instagram.com");
+    if !(is_official || (parsed.scheme() == "http" && local)) {
+        return Err(
+            "INSTAGRAM_GRAPH_BASE_URL solo admite https://graph.instagram.com o http://localhost"
+                .into(),
+        );
+    }
+    Ok(custom)
+}
+
+/* ==========================================================
+   APPLICATION WORKFLOWS
+========================================================== */
+
+pub(crate) async fn get_status(state: &AppState) -> InstagramStatus {
+    match state.instagram.connection(&state.db).await {
+        Ok(Some(connection)) => InstagramStatus {
+            connected: true,
+            username: Some(connection.username),
+            expires_at: Some(connection.expires_at),
+            error: None,
+        },
+        Ok(None) => InstagramStatus {
+            connected: false,
+            username: None,
+            expires_at: None,
+            error: None,
+        },
+        Err(err) => InstagramStatus {
+            connected: false,
+            username: None,
+            expires_at: None,
+            error: Some(err),
+        },
+    }
+}
+
+pub(crate) async fn start_connect(
+    state: &AppState,
+    user_id: i64,
+) -> ApiResult<InstagramConnectUrl> {
+    let state_id = Uuid::new_v4();
+    repository::create_oauth_state(&state.db, state_id, user_id).await?;
+    let url = state
+        .instagram
+        .authorization_url(&state_id.to_string())
+        .map_err(|_| ApiError::InternalServerError)?;
+    Ok(InstagramConnectUrl { url })
+}
+
+pub(crate) async fn handle_callback(state: &AppState, params: InstagramCallback) -> String {
+    info!("Instagram OAuth callback reached");
+
+    let Some(oauth_state) = params.state else {
+        warn!("Instagram OAuth failed [state_missing]");
+        return state.instagram.return_uri("error");
+    };
+
+    let user_id = match repository::consume_oauth_state(&state.db, oauth_state).await {
+        Ok(Some(user_id)) => user_id,
+        Ok(None) => {
+            warn!("Instagram OAuth failed [state_invalid]");
+            return state.instagram.return_uri("error");
+        }
+        Err(err) => {
+            error!(error = %err, "Instagram OAuth failed [state_database]");
+            return state.instagram.return_uri("error");
+        }
+    };
+
+    if let Some(err) = params.error.as_deref() {
+        warn!(error = err, "Instagram OAuth cancelled [instagram_error]");
+        return state.instagram.return_uri("cancelled");
+    }
+
+    let Some(code) = params.code else {
+        warn!("Instagram OAuth failed [code_missing]");
+        return state.instagram.return_uri("error");
+    };
+
+    match repositories::user::is_active(&state.db, user_id).await {
+        Ok(true) => {}
+        Ok(false) => {
+            warn!(user_id, "Instagram OAuth failed [user_invalid]");
+            return state.instagram.return_uri("error");
+        }
+        Err(err) => {
+            error!(error = %err, "Instagram OAuth failed [user_database]");
+            return state.instagram.return_uri("error");
+        }
+    }
+
+    let (id, username, token, expires) = match state.instagram.exchange(&code).await {
+        Ok(value) => value,
+        Err(err) => {
+            error!(error = %err, "Instagram OAuth failed [meta_exchange]");
+            return state.instagram.return_uri("error");
+        }
+    };
+
+    let encrypted = match state.instagram.encrypt(&token) {
+        Ok(value) => value,
+        Err(err) => {
+            error!(error = %err, "Instagram OAuth failed [encryption]");
+            return state.instagram.return_uri("error");
+        }
+    };
+
+    let before_connection = repository::fetch_connection_snapshot(&state.db).await;
+
+    if let Err(err) =
+        repository::upsert_connection(&state.db, &id, &username, &encrypted, expires).await
+    {
+        error!(error = %err, "Instagram OAuth failed [connection_database]");
+        return state.instagram.return_uri("error");
+    }
+
+    let after_connection = json!({
+        "_recurso": "conexion_instagram",
+        "platform": "instagram",
+        "external_user_id": id,
+        "username": username,
+        "expires_at": expires,
+    });
+
+    repositories::history::record_by_service_name(
+        &state.db,
+        user_id,
+        UPLOAD_IMG_DONATION,
+        HistoryMethod::Post,
+        before_connection,
+        Some(after_connection),
+    )
+    .await;
+
+    info!("Instagram OAuth callback completed successfully");
+    state.instagram.return_uri("connected")
+}
+
+pub(crate) async fn disconnect(state: &AppState, user_id: i64, service_id: i64) -> ApiResult<()> {
+    let before_connection = repository::fetch_connection_snapshot(&state.db).await;
+    let deleted = repository::delete_connection(&state.db).await?;
+
+    if deleted > 0 || before_connection.is_some() {
+        repositories::history::record(
+            &state.db,
+            user_id,
+            service_id,
+            HistoryMethod::Delete,
+            before_connection,
+            None,
+        )
+        .await;
+    }
+
+    Ok(())
 }
 
 #[cfg(test)]
@@ -527,17 +663,11 @@ mod tests {
     #[test]
     fn test_image_url_generator() {
         let service = dummy_service();
-
-        // Happy path
         assert_eq!(
             service.image_url("test-image.jpg"),
             "https://images.example.com/test-image.jpg"
         );
-
-        // Empty key
         assert_eq!(service.image_url(""), "https://images.example.com/");
-
-        // Key with path elements
         assert_eq!(
             service.image_url("folder/subfolder/img.png"),
             "https://images.example.com/folder/subfolder/img.png"

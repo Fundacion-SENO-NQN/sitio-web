@@ -1,5 +1,5 @@
 use crate::{
-    error::api_error::{ApiError, ApiResult},
+    error::{ApiError, ApiResult},
     models::metodo_donacion::{
         CreateMetodoDonacionRequest, InformacionDonacion, MetodoDonacion, MetodoDonacionResponse,
         PatchInformacionDonacionRequest, PatchMetodoDonacionRequest,
@@ -9,9 +9,7 @@ use crate::{
         tablas::{INFORMACION_DONACION, METODO_DONACION},
     },
 };
-
 use sqlx::{AssertSqlSafe, FromRow, PgPool, Postgres, Transaction};
-
 use std::collections::{HashMap, HashSet};
 
 static COLUMNAS_METODO_INSERT: &[&str] = &["nombre", "descripcion"];

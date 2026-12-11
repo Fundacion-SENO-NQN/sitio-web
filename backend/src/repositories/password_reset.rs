@@ -124,7 +124,3 @@ pub async fn invalidate(db: &PgPool, token_hash: &str) -> Result<(), sqlx::Error
         .await?;
     Ok(())
 }
-
-#[cfg(test)]
-#[path = "password_reset_tests.rs"]
-mod tests;

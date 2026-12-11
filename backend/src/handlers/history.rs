@@ -1,9 +1,9 @@
 use crate::{
-    AppState,
-    auth::auth_user::AuthUser,
-    error::api_error::{ApiError, ApiResult},
+    auth::AuthUser,
+    error::{ApiError, ApiResult},
     models::history::{HistoryEntry, HistoryPageResponse, HistoryQuery, ValidatedHistoryFilter},
     repositories,
+    state::AppState,
 };
 use axum::{
     Json,
@@ -11,11 +11,7 @@ use axum::{
 };
 use std::sync::Arc;
 
-/* ==========================================================
-   GET /history
-========================================================== */
-
-pub async fn get_history(
+pub(crate) async fn get_history(
     AuthUser(user): AuthUser,
     State(state): State<Arc<AppState>>,
     Query(query): Query<HistoryQuery>,
@@ -33,11 +29,7 @@ pub async fn get_history(
     Ok(Json(page))
 }
 
-/* ==========================================================
-   GET /history/service/{service_name}
-========================================================== */
-
-pub async fn get_service_history(
+pub(crate) async fn get_service_history(
     AuthUser(user): AuthUser,
     State(state): State<Arc<AppState>>,
     Path(service_name): Path<String>,
@@ -50,11 +42,7 @@ pub async fn get_service_history(
     Ok(Json(page))
 }
 
-/* ==========================================================
-   GET /history/{id}
-========================================================== */
-
-pub async fn get_history_by_id(
+pub(crate) async fn get_history_by_id(
     AuthUser(user): AuthUser,
     State(state): State<Arc<AppState>>,
     Path(id): Path<i64>,

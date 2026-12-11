@@ -1,3 +1,11 @@
+use crate::{
+    auth::password,
+    config::read_clamped_usize_env,
+    error::{ApiError, ApiResult},
+    models::password_reset::{ForgotPassword, ResetPassword},
+    repositories::password_reset as repository,
+    state::AppState,
+};
 use argon2::password_hash::rand_core::{OsRng, RngCore};
 use reqwest::Url;
 use sha2::{Digest, Sha256};
@@ -7,11 +15,12 @@ use std::{
     time::{Duration, Instant},
 };
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
+use tracing::error;
 
-pub const REQUEST_MESSAGE: &str = "Si los datos corresponden a una cuenta activa, recibirás un enlace en su correo. Revisá también la carpeta de spam.";
-pub const INVALID_LINK: &str = "El enlace no es válido o venció. Solicitá uno nuevo.";
+pub(crate) const REQUEST_MESSAGE: &str = "Si los datos corresponden a una cuenta activa, recibirás un enlace en su correo. Revisá también la carpeta de spam.";
+pub(crate) const INVALID_LINK: &str = "El enlace no es válido o venció. Solicitá uno nuevo.";
 
-pub struct PasswordResetService {
+pub(crate) struct PasswordResetService {
     reset_url: Option<Url>,
     email_slots: Arc<Semaphore>,
     hash_slots: Arc<Semaphore>,
@@ -19,19 +28,16 @@ pub struct PasswordResetService {
 }
 
 impl PasswordResetService {
-    pub fn from_env() -> Result<Self, String> {
-        let hash_concurrency = std::env::var("ARGON2_MAX_CONCURRENCY")
-            .ok()
-            .and_then(|value| value.parse::<usize>().ok())
-            .map(|value| value.clamp(1, 4))
-            .unwrap_or(2);
+    pub(crate) fn from_env() -> Result<Self, String> {
+        let hash_concurrency = read_clamped_usize_env("ARGON2_MAX_CONCURRENCY", 2, 1, 4);
         Self::new_with_hash_concurrency(
             std::env::var("PASSWORD_RESET_URL").ok().as_deref(),
             hash_concurrency,
         )
     }
 
-    pub fn new(value: Option<&str>) -> Result<Self, String> {
+    #[cfg(test)]
+    pub(crate) fn new(value: Option<&str>) -> Result<Self, String> {
         Self::new_with_hash_concurrency(value, 2)
     }
 
@@ -47,12 +53,12 @@ impl PasswordResetService {
         })
     }
 
-    pub fn configured(&self) -> bool {
+    pub(crate) fn configured(&self) -> bool {
         self.reset_url.is_some()
     }
 
     // Límite global acotado en memoria; el límite por cuenta vive en PostgreSQL.
-    pub fn allow_request(&self) -> bool {
+    pub(crate) fn allow_request(&self) -> bool {
         let now = Instant::now();
         let Ok(mut requests) = self.requests.lock() else {
             return false;
@@ -70,22 +76,25 @@ impl PasswordResetService {
         true
     }
 
-    pub fn email_slot(&self) -> Option<OwnedSemaphorePermit> {
+    pub(crate) fn email_slot(&self) -> Option<OwnedSemaphorePermit> {
         self.email_slots.clone().try_acquire_owned().ok()
     }
 
-    pub fn hash_slot(&self) -> Option<OwnedSemaphorePermit> {
+    pub(crate) fn hash_slot(&self) -> Option<OwnedSemaphorePermit> {
         self.hash_slots.clone().try_acquire_owned().ok()
     }
 
-    pub async fn acquire_hash_slot(&self, timeout: Duration) -> Option<OwnedSemaphorePermit> {
+    pub(crate) async fn acquire_hash_slot(
+        &self,
+        timeout: Duration,
+    ) -> Option<OwnedSemaphorePermit> {
         tokio::time::timeout(timeout, self.hash_slots.clone().acquire_owned())
             .await
             .ok()
             .and_then(Result::ok)
     }
 
-    pub fn link(&self, token: &str) -> Option<String> {
+    pub(crate) fn link(&self, token: &str) -> Option<String> {
         let mut url = self.reset_url.clone()?;
         // El fragmento no se envía a Cloudflare ni se incluye en el Referer.
         url.set_fragment(Some(&format!("token={token}")));
@@ -108,7 +117,7 @@ fn validate_url(value: &str) -> Result<Url, String> {
     Ok(url)
 }
 
-pub fn generate_token() -> Result<String, String> {
+pub(crate) fn generate_token() -> Result<String, String> {
     let mut bytes = [0u8; 32];
     OsRng
         .try_fill_bytes(&mut bytes)
@@ -116,7 +125,7 @@ pub fn generate_token() -> Result<String, String> {
     Ok(hex::encode(bytes))
 }
 
-pub fn token_hash(token: &str) -> Option<String> {
+pub(crate) fn token_hash(token: &str) -> Option<String> {
     if token.len() != 64
         || !token
             .bytes()
@@ -127,9 +136,125 @@ pub fn token_hash(token: &str) -> Option<String> {
     Some(hex::encode(Sha256::digest(token.as_bytes())))
 }
 
+pub(crate) fn request_recovery(state: Arc<AppState>, request: ForgotPassword) -> ApiResult<()> {
+    if !state.password_reset.configured() {
+        return Err(ApiError::ServiceUnavailable(
+            "La recuperación no está disponible. Contactá al administrador.".into(),
+        ));
+    }
+
+    let identifier = request.identifier.trim().to_owned();
+    if identifier.is_empty() || identifier.len() > 254 {
+        return Err(ApiError::BadRequest(
+            "Ingresá tu usuario o correo electrónico.".into(),
+        ));
+    }
+
+    if !state.password_reset.allow_request() {
+        return Err(ApiError::TooManyRequests);
+    }
+
+    let permit = state.password_reset.email_slot().ok_or_else(|| {
+        ApiError::ServiceUnavailable(
+            "Hay varias solicitudes en curso. Volvé a intentar en un minuto.".into(),
+        )
+    })?;
+
+    // Mismo estado y mensaje sin esperar búsquedas ni SMTP: no revela cuentas.
+    let task_state = state.clone();
+    state.background_tasks.spawn(async move {
+        let _permit = permit;
+        if let Err(stage) = send_recovery(&task_state, &identifier).await {
+            // Solo etapas fijas, nunca correo, token, contraseña o respuestas SMTP.
+            error!(
+                stage,
+                "Password recovery failed; check database migration and SMTP configuration"
+            );
+        }
+    });
+
+    Ok(())
+}
+
+pub(crate) async fn complete_reset(state: Arc<AppState>, request: ResetPassword) -> ApiResult<()> {
+    if !state.password_reset.allow_request() {
+        return Err(ApiError::TooManyRequests);
+    }
+
+    let hash =
+        token_hash(&request.token).ok_or_else(|| ApiError::BadRequest(INVALID_LINK.into()))?;
+    password::validate_password(&request.password)?;
+
+    if request.password != request.password_confirmation {
+        return Err(ApiError::BadRequest("Las contraseñas no coinciden.".into()));
+    }
+
+    if !repository::is_valid(&state.db, &hash).await? {
+        return Err(ApiError::BadRequest(INVALID_LINK.into()));
+    }
+
+    let permit = state.password_reset.hash_slot().ok_or_else(|| {
+        ApiError::ServiceUnavailable(
+            "Hay varias solicitudes en curso. Volvé a intentar en un minuto.".into(),
+        )
+    })?;
+    let password_hash = password::hash_password_with_permit(permit, request.password).await?;
+
+    let account = repository::complete(&state.db, &hash, &password_hash)
+        .await?
+        .ok_or_else(|| ApiError::BadRequest(INVALID_LINK.into()))?;
+
+    // Una falla de la notificación no revierte el cambio ya confirmado.
+    if let Some(email_permit) = state.password_reset.email_slot() {
+        let task_state = state.clone();
+        state.background_tasks.spawn(async move {
+            let _permit = email_permit;
+            if task_state
+                .email
+                .send_password_changed(&account.email)
+                .await
+                .is_err()
+            {
+                error!("Password changed notification could not be delivered");
+            }
+        });
+    }
+
+    Ok(())
+}
+
+async fn send_recovery(state: &AppState, identifier: &str) -> Result<(), String> {
+    let Some(id) = repository::find_account(&state.db, identifier)
+        .await
+        .map_err(|_| "account lookup")?
+    else {
+        return Ok(());
+    };
+    let token = generate_token()?;
+    let hash = token_hash(&token).ok_or("token generation")?;
+    let Some(account) = repository::issue(&state.db, id, &hash)
+        .await
+        .map_err(|_| "token storage")?
+    else {
+        return Ok(());
+    };
+    let link = state.password_reset.link(&token).ok_or("reset URL")?;
+    if state
+        .email
+        .send_password_reset(&account.email, &link)
+        .await
+        .is_err()
+    {
+        let _ = repository::invalidate(&state.db, &hash).await;
+        return Err("email delivery".into());
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
     #[test]
     fn random_tokens_are_hashed_and_malformed_tokens_are_rejected() {
         let first = generate_token().unwrap();
@@ -139,6 +264,7 @@ mod tests {
         assert!(token_hash("invalid").is_none());
         assert!(token_hash(&"x".repeat(64)).is_none());
     }
+
     #[test]
     fn reset_url_requires_trusted_scheme_and_places_token_in_fragment() {
         let service =
@@ -162,6 +288,7 @@ mod tests {
         );
         assert!(!PasswordResetService::new(None).unwrap().configured());
     }
+
     #[test]
     fn public_requests_and_background_jobs_are_bounded() {
         let service = PasswordResetService::new(None).unwrap();

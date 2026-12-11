@@ -1,8 +1,10 @@
-use crate::error::api_error::{ApiError, ApiResult};
+use super::user::UserResponse;
+use crate::{
+    constants::system::MAX_SETTINGS_BYTES,
+    error::{ApiError, ApiResult},
+};
 use serde::{Deserialize, Serialize};
 use validator::ValidateEmail;
-
-use super::user::UserResponse;
 
 // No id, role, active flag, hash or session version can be supplied by the client.
 #[derive(Deserialize)]
@@ -73,8 +75,6 @@ pub struct ProfileUpdated {
     pub reauthenticate: bool,
 }
 
-pub const MAX_PROFILE_SETTINGS_BYTES: usize = 4096;
-
 pub fn validate_profile_settings(value: serde_json::Value) -> ApiResult<serde_json::Value> {
     let Some(map) = value.as_object() else {
         return Err(ApiError::BadRequest(
@@ -103,79 +103,11 @@ pub fn validate_profile_settings(value: serde_json::Value) -> ApiResult<serde_js
         ApiError::BadRequest("No se pudo procesar la configuración del perfil.".into())
     })?;
 
-    if serialized.len() > MAX_PROFILE_SETTINGS_BYTES {
+    if serialized.len() > MAX_SETTINGS_BYTES {
         return Err(ApiError::BadRequest(
             "La configuración del perfil excede el tamaño máximo permitido.".into(),
         ));
     }
 
     Ok(value)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use serde_json::json;
-
-    #[test]
-    fn profile_settings_validates_object_sections_and_limits() {
-        let valid = json!({
-            "bingo": {
-                "columns": ["nro", "name", "quotes"]
-            }
-        });
-        assert!(validate_profile_settings(valid).is_ok());
-
-        assert!(validate_profile_settings(json!(["not-an-object"])).is_err());
-        assert!(validate_profile_settings(json!({"": {}})).is_err());
-        assert!(validate_profile_settings(json!({"bad key": {}})).is_err());
-        assert!(validate_profile_settings(json!({"bingo": "not-an-object"})).is_err());
-
-        let oversized = json!({
-            "bingo": {
-                "data": "x".repeat(MAX_PROFILE_SETTINGS_BYTES + 1)
-            }
-        });
-        assert!(validate_profile_settings(oversized).is_err());
-    }
-
-    #[test]
-    fn profile_rejects_privileged_fields_and_invalid_data() {
-        let valid = json!({"username":" ana ","email":"ana@example.org","name":" Ana ",
-            "last_name":"Pérez","current_password":" secret "});
-        let normalized = serde_json::from_value::<UpdateProfile>(valid.clone())
-            .unwrap()
-            .normalize_and_validate()
-            .unwrap();
-        assert_eq!(normalized.username, "ana");
-        assert_eq!(normalized.name, "Ana");
-        assert_eq!(normalized.current_password, " secret ");
-        for field in [
-            "id",
-            "user_id",
-            "role_id",
-            "active",
-            "auth_version",
-            "password_hash",
-        ] {
-            let mut value = valid.clone();
-            value[field] = json!(1);
-            assert!(serde_json::from_value::<UpdateProfile>(value).is_err());
-        }
-        for (field, value) in [
-            ("username", "a b"),
-            ("email", "invalid"),
-            ("name", " "),
-            ("current_password", ""),
-        ] {
-            let mut request = valid.clone();
-            request[field] = json!(value);
-            assert!(
-                serde_json::from_value::<UpdateProfile>(request)
-                    .unwrap()
-                    .normalize_and_validate()
-                    .is_err()
-            );
-        }
-    }
 }

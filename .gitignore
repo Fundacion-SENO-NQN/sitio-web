@@ -38,8 +38,6 @@ backend/idk.http
 backend/test.png
 backend/Dockerfile
 
-test/
-
 .vscode/
 .wrangler/
 

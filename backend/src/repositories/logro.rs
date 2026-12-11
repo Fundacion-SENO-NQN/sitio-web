@@ -1,14 +1,12 @@
 use crate::{
-    error::api_error::{ApiError, ApiResult},
+    error::{ApiError, ApiResult},
     models::logro::{ChangeOrderLogro, Logro, UpdateLogro},
     repositories::{
         base::{self, Ordenamiento},
         tablas::{LOGROS, LOGROS_FAV},
     },
 };
-
 use sqlx::{AssertSqlSafe, PgPool, Postgres, Transaction};
-
 use std::collections::HashSet;
 
 static COLUMNAS_LOGRO_INSERT: &[&str] = &["orden", "titulo", "contenido", "image_count"];

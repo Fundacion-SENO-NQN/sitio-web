@@ -1,4 +1,4 @@
-use crate::{AppState, handlers::maintenance};
+use crate::{handlers::maintenance, state::AppState};
 use axum::{
     Router,
     extract::DefaultBodyLimit,
@@ -8,7 +8,7 @@ use axum::{
 use std::sync::Arc;
 use tower_http::set_header::SetResponseHeaderLayer;
 
-pub fn routes() -> Router<Arc<AppState>> {
+pub(crate) fn routes() -> Router<Arc<AppState>> {
     Router::new()
         .route(
             "/internal/maintenance/frontend-rebuild",

@@ -1,6 +1,7 @@
-use crate::{AppState, Arc, Router, handlers::service};
-use axum::routing::get;
+use crate::{handlers::service, state::AppState};
+use axum::{Router, routing::get};
+use std::sync::Arc;
 
-pub fn routes() -> Router<Arc<AppState>> {
+pub(crate) fn routes() -> Router<Arc<AppState>> {
     Router::new().route("/services", get(service::get_all_services))
 }

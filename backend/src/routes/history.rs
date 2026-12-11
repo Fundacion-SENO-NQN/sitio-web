@@ -1,4 +1,4 @@
-use crate::{AppState, handlers::history};
+use crate::{handlers::history, state::AppState};
 use axum::{
     Router,
     http::{HeaderValue, header::CACHE_CONTROL},
@@ -7,7 +7,7 @@ use axum::{
 use std::sync::Arc;
 use tower_http::set_header::SetResponseHeaderLayer;
 
-pub fn routes() -> Router<Arc<AppState>> {
+pub(crate) fn routes() -> Router<Arc<AppState>> {
     Router::new()
         .route("/history", get(history::get_history))
         .route(

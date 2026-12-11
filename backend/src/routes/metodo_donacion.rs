@@ -1,10 +1,8 @@
-use crate::{AppState, Arc, Router, handlers::metodo_donacion};
+use crate::{constants::body::MAX_BODY_MB, handlers::metodo_donacion, state::AppState};
+use axum::{Router, extract::DefaultBodyLimit, routing::get};
+use std::sync::Arc;
 
-use axum::{extract::DefaultBodyLimit, routing::get};
-
-const MAX_REQUEST_SIZE: usize = 1024 * 1024;
-
-pub fn routes() -> Router<Arc<AppState>> {
+pub(crate) fn routes() -> Router<Arc<AppState>> {
     Router::new()
         .route(
             "/metodos_donacion",
@@ -17,5 +15,5 @@ pub fn routes() -> Router<Arc<AppState>> {
                 .patch(metodo_donacion::patch_metodo_donacion)
                 .delete(metodo_donacion::delete_metodo_donacion),
         )
-        .layer(DefaultBodyLimit::max(MAX_REQUEST_SIZE))
+        .layer(DefaultBodyLimit::max(MAX_BODY_MB))
 }

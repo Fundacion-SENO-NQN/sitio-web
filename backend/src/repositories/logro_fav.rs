@@ -1,5 +1,5 @@
 use crate::{
-    error::api_error::ApiResult,
+    error::ApiResult,
     models::logro::{CreateLogroFav, Logro, LogroFav},
     repositories::{
         base,

@@ -1,7 +1,8 @@
-use crate::{AppState, Arc, Router, handlers::logro_fav};
-use axum::routing::get;
+use crate::{handlers::logro_fav, state::AppState};
+use axum::{Router, routing::get};
+use std::sync::Arc;
 
-pub fn routes() -> Router<Arc<AppState>> {
+pub(crate) fn routes() -> Router<Arc<AppState>> {
     Router::new()
         .route(
             "/logros_fav",

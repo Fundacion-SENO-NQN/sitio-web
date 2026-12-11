@@ -1,4 +1,4 @@
-use crate::{AppState, error::api_error::ApiError};
+use crate::state::AppState;
 use axum::{
     body::Bytes,
     extract::{Query, State},
@@ -7,22 +7,19 @@ use axum::{
 };
 use serde::Deserialize;
 use std::sync::Arc;
+use tracing::{error, warn};
 
 #[derive(Deserialize)]
-pub struct WebhookQuery {
+pub(crate) struct WebhookQuery {
     #[serde(rename = "hub.mode")]
-    pub mode: Option<String>,
+    pub(crate) mode: Option<String>,
     #[serde(rename = "hub.verify_token")]
-    pub verify_token: Option<String>,
+    pub(crate) verify_token: Option<String>,
     #[serde(rename = "hub.challenge")]
-    pub challenge: Option<String>,
+    pub(crate) challenge: Option<String>,
 }
 
-/* ==========================================================
-   META WEBHOOK VERIFICATION (GET)
-========================================================== */
-
-pub async fn verify_webhook(
+pub(crate) async fn verify_webhook(
     State(state): State<Arc<AppState>>,
     Query(query): Query<WebhookQuery>,
 ) -> Result<String, StatusCode> {
@@ -37,11 +34,7 @@ pub async fn verify_webhook(
     }
 }
 
-/* ==========================================================
-   META WEBHOOK EVENT RECEIVER (POST)
-========================================================== */
-
-pub async fn receive_webhook(
+pub(crate) async fn receive_webhook(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
     body: Bytes,
@@ -51,14 +44,12 @@ pub async fn receive_webhook(
         .and_then(|h| h.to_str().ok());
 
     if !state.whatsapp.verify_signature(&body, signature) {
-        eprintln!("WhatsApp webhook signature verification failed");
+        warn!("WhatsApp webhook signature verification failed");
         return Err(StatusCode::UNAUTHORIZED);
     }
 
-    if let Err(error) = state.whatsapp.process_webhook(&state.db, &body).await {
-        eprintln!("WhatsApp webhook processing error: {error}");
-        // Respond with 200/500 depending on Meta requirement; Meta recommends 200 OK
-        // once received to prevent repeated deliveries, but returns 500 if DB failure.
+    if let Err(err) = state.whatsapp.process_webhook(&state.db, &body).await {
+        error!(error = %err, "WhatsApp webhook processing error");
         return Err(StatusCode::INTERNAL_SERVER_ERROR);
     }
 

@@ -1,7 +1,11 @@
-use crate::{AppState, Arc, Router, handlers::user};
-use axum::routing::{get, patch, post};
+use crate::{handlers::user, state::AppState};
+use axum::{
+    Router,
+    routing::{get, patch, post},
+};
+use std::sync::Arc;
 
-pub fn routes() -> Router<Arc<AppState>> {
+pub(crate) fn routes() -> Router<Arc<AppState>> {
     Router::new()
         .route("/users", post(user::create_user).get(user::get_all_users))
         .route(

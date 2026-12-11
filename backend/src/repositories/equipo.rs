@@ -1,5 +1,5 @@
 use crate::{
-    error::api_error::{ApiError, ApiResult},
+    error::{ApiError, ApiResult},
     models::equipo::{ChangeOrderEquipo, Equipo, UpdateEquipo},
     repositories::{
         base::{self, Ordenamiento},

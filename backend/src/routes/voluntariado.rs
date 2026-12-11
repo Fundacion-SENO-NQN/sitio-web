@@ -1,6 +1,7 @@
-use crate::{AppState, Arc, Router, handlers::voluntariado::create_solicitud};
-use axum::routing::post;
+use crate::{handlers::voluntariado::create_solicitud, state::AppState};
+use axum::{Router, routing::post};
+use std::sync::Arc;
 
-pub fn routes() -> Router<Arc<AppState>> {
+pub(crate) fn routes() -> Router<Arc<AppState>> {
     Router::new().route("/voluntariado/solicitud", post(create_solicitud))
 }

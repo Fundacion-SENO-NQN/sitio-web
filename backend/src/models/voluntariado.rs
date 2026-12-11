@@ -1,4 +1,3 @@
-use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use sqlx::FromRow;
 use validator::Validate;
@@ -86,9 +85,8 @@ fn normalize_single_line(value: &str) -> String {
 }
 
 #[derive(Debug, FromRow)]
-pub struct SolicitudVoluntariadoCreada {
-    pub id: i64,
-    pub created_at: DateTime<Utc>,
+pub(crate) struct SolicitudVoluntariadoCreada {
+    pub(crate) id: i64,
 }
 
 #[derive(Debug, Serialize)]

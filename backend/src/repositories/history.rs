@@ -1,10 +1,11 @@
 use crate::{
-    error::api_error::ApiResult,
+    error::ApiResult,
     models::history::{HistoryEntry, HistoryMethod, HistoryPageResponse, ValidatedHistoryFilter},
 };
 use chrono::{DateTime, Utc};
 use serde_json::Value;
 use sqlx::{FromRow, PgPool};
+use tracing::error;
 
 #[derive(Debug, FromRow)]
 struct HistoryRow {
@@ -97,9 +98,13 @@ pub async fn record(
     before: Option<Value>,
     after: Option<Value>,
 ) {
-    if let Err(error) = insert(db, user_id, service_id, method, before, after).await {
-        eprintln!(
-            "Could not record history entry (user_id={user_id}, service_id={service_id}, method={method}): {error}"
+    if let Err(err) = insert(db, user_id, service_id, method, before, after).await {
+        error!(
+            user_id,
+            service_id,
+            method = %method,
+            error = %err,
+            "Could not record history entry"
         );
     }
 }
@@ -114,27 +119,29 @@ pub async fn record_by_service_name(
     before: Option<Value>,
     after: Option<Value>,
 ) {
-    let service_id = match sqlx::query_scalar::<_, i64>(
-        "SELECT id FROM public.services WHERE name = $1",
-    )
-    .bind(service_name)
-    .fetch_optional(db)
-    .await
-    {
-        Ok(Some(id)) => id,
-        Ok(None) => {
-            eprintln!(
-                "Could not record history entry: service '{service_name}' was not found in public.services"
-            );
-            return;
-        }
-        Err(error) => {
-            eprintln!(
-                "Could not resolve service_id for '{service_name}' while recording history: {error}"
-            );
-            return;
-        }
-    };
+    let service_id =
+        match sqlx::query_scalar::<_, i64>("SELECT id FROM public.services WHERE name = $1")
+            .bind(service_name)
+            .fetch_optional(db)
+            .await
+        {
+            Ok(Some(id)) => id,
+            Ok(None) => {
+                error!(
+                    service_name,
+                    "Could not record history entry: service was not found in public.services"
+                );
+                return;
+            }
+            Err(err) => {
+                error!(
+                    service_name,
+                    error = %err,
+                    "Could not resolve service_id while recording history"
+                );
+                return;
+            }
+        };
 
     record(db, user_id, service_id, method, before, after).await;
 }

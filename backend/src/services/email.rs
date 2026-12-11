@@ -1,4 +1,4 @@
-use crate::models::voluntariado::CreateSolicitudVoluntariado;
+use crate::{config::required_env, models::voluntariado::CreateSolicitudVoluntariado};
 use lettre::{
     Address, AsyncSmtpTransport, AsyncTransport, Message, Tokio1Executor,
     message::{Mailbox, header::ContentType},
@@ -195,10 +195,6 @@ Para responder directamente a la persona, utiliza la función «Responder» del 
         tipo = solicitud.tipo.display_name(),
         descripcion = solicitud.descripcion,
     )
-}
-
-fn required_env(name: &str) -> Result<String, String> {
-    env::var(name).map_err(|_| format!("Falta la variable de entorno {name}"))
 }
 
 #[cfg(test)]
