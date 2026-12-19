@@ -11,7 +11,7 @@ export default defineConfig({
     inlineStylesheets: 'always'
   },
 
-  security: {
+  experimental: {
     csp: {
       directives: [
         "default-src 'self'",
