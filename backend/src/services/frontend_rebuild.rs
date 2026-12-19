@@ -36,7 +36,7 @@ pub(crate) struct FrontendRebuildService {
 }
 
 impl FrontendRebuildService {
-    pub(crate) fn from_env(db: PgPool) -> Self {
+    pub(crate) fn from_env(db: PgPool, http: Client) -> Self {
         let deploy_hook_url = optional_trimmed_env("CLOUDFLARE_PAGES_DEPLOY_HOOK");
         let rebuild_delay_seconds = read_positive_i64_env(
             "FRONTEND_REBUILD_DELAY_SECONDS",
@@ -48,7 +48,7 @@ impl FrontendRebuildService {
 
         Self {
             db,
-            http: Client::new(),
+            http,
             deploy_hook_url,
             rebuild_delay_seconds,
             poll_seconds,

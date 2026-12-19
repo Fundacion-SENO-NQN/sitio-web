@@ -2,7 +2,7 @@ use crate::{config::required_env, models::voluntariado::CreateSolicitudVoluntari
 use lettre::{
     Address, AsyncSmtpTransport, AsyncTransport, Message, Tokio1Executor,
     message::{Mailbox, header::ContentType},
-    transport::smtp::authentication::Credentials,
+    transport::smtp::{PoolConfig, authentication::Credentials},
 };
 use std::env;
 
@@ -78,6 +78,7 @@ impl EmailService {
             .port(smtp_port)
             .credentials(credentials)
             .timeout(Some(std::time::Duration::from_secs(20)))
+            .pool_config(PoolConfig::new().max_size(4))
             .build();
 
         Ok(Self {

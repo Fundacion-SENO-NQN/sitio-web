@@ -183,13 +183,13 @@ pub(crate) async fn delete(
     Ok(logro)
 }
 
-pub(crate) async fn get_image_bytes(
+pub(crate) async fn get_image_stream(
     state: &AppState,
     logro_id: i64,
     index: usize,
-) -> ApiResult<Vec<u8>> {
+) -> ApiResult<crate::infra::r2::R2ObjectStream> {
     let image_key = logro_image_key(logro_id, index);
-    state.r2.get_object(&image_key).await.map_err(|err| {
+    state.r2.get_object_stream(&image_key).await.map_err(|err| {
         error!(logro_id, index, error = %err, "Error fetching achievement image from R2");
         ApiError::NotFound
     })

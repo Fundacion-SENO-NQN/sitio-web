@@ -1,10 +1,11 @@
 use crate::{
-    constants::avif::MAX_INPUT_WIDTH,
+    constants::avif::{MAX_IMAGE_DIMENSION, MAX_INPUT_WIDTH},
     infra::image::{convert_to_avif, convert_to_instagram_jpeg},
 };
 use image::{
-    DynamicImage, ImageBuffer, ImageError, ImageFormat, ImageReader, Rgb, Rgba,
-    codecs::jpeg::JpegEncoder,
+    DynamicImage, ExtendedColorType, ImageBuffer, ImageEncoder, ImageError, ImageFormat,
+    ImageReader, Rgb, Rgba,
+    codecs::{avif::AvifEncoder, jpeg::JpegEncoder},
 };
 use std::io::Cursor;
 
@@ -94,8 +95,8 @@ fn make_png_header_only(width: u32, height: u32) -> Vec<u8> {
 
 #[test]
 fn rejects_decompression_bomb_before_decoding() {
-    // Tiny PNG header claiming 6000x6000 = 36 MP (> 25 MP limit).
-    let huge_pixels = make_png_header_only(6000, 6000);
+    // Tiny PNG header claiming 5000x5000 = 25 MP (> 16 MP limit).
+    let huge_pixels = make_png_header_only(5000, 5000);
     let err = convert_to_avif(huge_pixels.clone()).unwrap_err();
     assert!(matches!(err, ImageError::Limits(_)));
 
@@ -108,6 +109,77 @@ fn rejects_decompression_bomb_before_decoding() {
         convert_to_avif(wide).unwrap_err(),
         ImageError::Limits(_)
     ));
+}
+
+fn make_isobmff_box(box_type: &[u8; 4], payload: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(8 + payload.len());
+    out.extend_from_slice(&((8 + payload.len()) as u32).to_be_bytes());
+    out.extend_from_slice(box_type);
+    out.extend_from_slice(payload);
+    out
+}
+
+fn make_avif_with_ispe(width: u32, height: u32) -> Vec<u8> {
+    let ftyp = make_isobmff_box(b"ftyp", b"avif\x00\x00\x00\x00mif1avif");
+
+    let mut ispe_payload = Vec::with_capacity(12);
+    ispe_payload.extend_from_slice(&[0u8; 4]); // FullBox version + flags
+    ispe_payload.extend_from_slice(&width.to_be_bytes());
+    ispe_payload.extend_from_slice(&height.to_be_bytes());
+    let ispe = make_isobmff_box(b"ispe", &ispe_payload);
+    let ipco = make_isobmff_box(b"ipco", &ispe);
+    let iprp = make_isobmff_box(b"iprp", &ipco);
+
+    let mut meta_payload = Vec::with_capacity(4 + iprp.len());
+    meta_payload.extend_from_slice(&[0u8; 4]); // FullBox version + flags
+    meta_payload.extend_from_slice(&iprp);
+    let meta = make_isobmff_box(b"meta", &meta_payload);
+
+    let mut out = Vec::with_capacity(ftyp.len() + meta.len());
+    out.extend_from_slice(&ftyp);
+    out.extend_from_slice(&meta);
+    out
+}
+
+#[test]
+fn rejects_oversized_avif_ispe_before_dav1d_decoding() {
+    let bomb_avif = make_avif_with_ispe(5000, 5000);
+    let err = convert_to_avif(bomb_avif.clone()).unwrap_err();
+    assert!(matches!(err, ImageError::Limits(_)));
+
+    let ig_err = convert_to_instagram_jpeg(&bomb_avif).unwrap_err();
+    assert!(matches!(ig_err, ImageError::Limits(_)));
+}
+
+#[test]
+fn resizes_oversized_avif_and_rgba_png_using_u8_resizer() {
+    // Oversized AVIF (> 1280px) must be resized and re-encoded rather than passed through.
+    let raw_rgb = ImageBuffer::from_pixel(1400, 700, Rgb([40u8, 160, 90]));
+    let mut big_avif = Cursor::new(Vec::new());
+    AvifEncoder::new_with_speed_quality(&mut big_avif, 10, 70)
+        .with_num_threads(Some(1))
+        .write_image(raw_rgb.as_raw(), 1400, 700, ExtendedColorType::Rgb8)
+        .unwrap();
+    let big_avif_bytes = big_avif.into_inner();
+
+    let resized_avif = convert_to_avif(big_avif_bytes.clone()).unwrap();
+    assert_ne!(resized_avif, big_avif_bytes);
+    let dims = ImageReader::new(Cursor::new(&resized_avif))
+        .with_guessed_format()
+        .unwrap()
+        .into_dimensions()
+        .unwrap();
+    assert_eq!(dims, (MAX_IMAGE_DIMENSION, 640));
+
+    // Oversized RGBA PNG (> 1280px) exercises in-place alpha premultiply/divide path.
+    let big_rgba_png = make_png(1600, 1000, true);
+    let rgba_avif = convert_to_avif(big_rgba_png).unwrap();
+    let rgba_dims = ImageReader::new(Cursor::new(&rgba_avif))
+        .with_guessed_format()
+        .unwrap()
+        .into_dimensions()
+        .unwrap();
+    assert_eq!(rgba_dims, (MAX_IMAGE_DIMENSION, 800));
 }
 
 #[test]

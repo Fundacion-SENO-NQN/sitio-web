@@ -61,7 +61,9 @@ struct Container {
 }
 
 impl InstagramService {
-    pub(crate) fn from_env() -> Result<Self, Box<dyn std::error::Error + Send + Sync>> {
+    pub(crate) fn from_env(
+        client: Client,
+    ) -> Result<Self, Box<dyn std::error::Error + Send + Sync>> {
         let raw = hex::decode(env::var("SOCIAL_TOKEN_KEY")?)?;
         let key: [u8; 32] = raw
             .try_into()
@@ -85,7 +87,7 @@ impl InstagramService {
         }
         let graph_root = resolve_graph_root()?;
         Ok(Self {
-            client: Client::builder().timeout(Duration::from_secs(30)).build()?,
+            client,
             app_id: env::var("INSTAGRAM_APP_ID")?,
             app_secret: env::var("INSTAGRAM_APP_SECRET")?,
             redirect_uri,

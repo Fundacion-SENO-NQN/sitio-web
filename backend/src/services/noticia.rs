@@ -35,13 +35,13 @@ pub(crate) async fn get_by_id(state: &AppState, id: i64) -> ApiResult<Noticia> {
         .ok_or_else(|| ApiError::BadRequest(String::from("La noticia no existe.")))
 }
 
-pub(crate) async fn get_image_bytes(
+pub(crate) async fn get_image_stream(
     state: &AppState,
     noticia_id: i64,
     index: usize,
-) -> ApiResult<Vec<u8>> {
+) -> ApiResult<crate::infra::r2::R2ObjectStream> {
     let image_key = noticia_image_key(noticia_id, index);
-    state.r2.get_object(&image_key).await.map_err(|err| {
+    state.r2.get_object_stream(&image_key).await.map_err(|err| {
         error!(noticia_id, index, error = %err, "Error fetching news image from R2");
         ApiError::BadRequest(String::from("La imagen no existe."))
     })

@@ -8,8 +8,49 @@ use aws_sdk_s3::{
     config::{Builder as S3ConfigBuilder, Credentials, Region},
     primitives::ByteStream,
 };
+use bytes::Bytes;
+use futures_core::Stream;
+use std::{
+    io,
+    pin::Pin,
+    task::{Context, Poll},
+};
 
 pub(crate) type R2Result<T> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
+
+pub(crate) struct R2ByteStream {
+    inner: ByteStream,
+    bytes_read: usize,
+    max_bytes: usize,
+}
+
+impl Stream for R2ByteStream {
+    type Item = Result<Bytes, io::Error>;
+
+    fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+        match Pin::new(&mut self.inner).poll_next(cx) {
+            Poll::Ready(Some(Ok(chunk))) => {
+                let next_total = self.bytes_read.saturating_add(chunk.len());
+                if next_total > self.max_bytes {
+                    return Poll::Ready(Some(Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        "File size exceeds 15MB limit",
+                    ))));
+                }
+                self.bytes_read = next_total;
+                Poll::Ready(Some(Ok(chunk)))
+            }
+            Poll::Ready(Some(Err(err))) => Poll::Ready(Some(Err(io::Error::other(err)))),
+            Poll::Ready(None) => Poll::Ready(None),
+            Poll::Pending => Poll::Pending,
+        }
+    }
+}
+
+pub(crate) struct R2ObjectStream {
+    pub(crate) stream: R2ByteStream,
+    pub(crate) content_length: Option<u64>,
+}
 
 #[derive(Clone)]
 pub(crate) struct R2Storage {
@@ -76,8 +117,8 @@ impl R2Storage {
         Ok(())
     }
 
-    pub(crate) async fn get_object(&self, key: &str) -> R2Result<Vec<u8>> {
-        let mut response = self
+    pub(crate) async fn get_object_stream(&self, key: &str) -> R2Result<R2ObjectStream> {
+        let response = self
             .client
             .get_object()
             .bucket(&self.bucket)
@@ -85,27 +126,24 @@ impl R2Storage {
             .send()
             .await?;
 
-        if let Some(content_length) = response.content_length()
-            && content_length as usize > MAX_GET_OBJECT_BYTES
+        let content_length = response
+            .content_length()
+            .and_then(|len| u64::try_from(len).ok());
+
+        if let Some(len) = content_length
+            && len > MAX_GET_OBJECT_BYTES as u64
         {
             return Err("File size exceeds 15MB limit".into());
         }
 
-        let initial_cap = response
-            .content_length()
-            .and_then(|len| usize::try_from(len).ok())
-            .map(|len| len.min(64 * 1024))
-            .unwrap_or(0);
-        let mut bytes = Vec::with_capacity(initial_cap);
-
-        while let Some(chunk) = response.body.try_next().await? {
-            if bytes.len().saturating_add(chunk.len()) > MAX_GET_OBJECT_BYTES {
-                return Err("File size exceeds 15MB limit".into());
-            }
-            bytes.extend_from_slice(&chunk);
-        }
-
-        Ok(bytes)
+        Ok(R2ObjectStream {
+            stream: R2ByteStream {
+                inner: response.body,
+                bytes_read: 0,
+                max_bytes: MAX_GET_OBJECT_BYTES,
+            },
+            content_length,
+        })
     }
 
     pub(crate) async fn upload_jpeg(&self, key: &str, bytes: Vec<u8>) -> R2Result<()> {

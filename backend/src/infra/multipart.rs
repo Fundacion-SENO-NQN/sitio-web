@@ -1,7 +1,4 @@
-use crate::{
-    constants::multipart::{MAX_LONG_TEXT_FIELD_BYTES, MAX_SHORT_TEXT_FIELD_BYTES},
-    error::{ApiError, ApiResult},
-};
+use crate::error::{ApiError, ApiResult};
 use axum::extract::multipart::Field;
 
 /// Reads a multipart file field incrementally by chunks, rejecting oversized
@@ -56,18 +53,4 @@ pub(crate) async fn read_field_text_limited(
     }
 
     String::from_utf8(buffer).map_err(|_| ApiError::BadRequest(error_message.to_owned()))
-}
-
-pub(crate) async fn read_short_text(
-    field: &mut Field<'_>,
-    error_message: &str,
-) -> ApiResult<String> {
-    read_field_text_limited(field, MAX_SHORT_TEXT_FIELD_BYTES, error_message).await
-}
-
-pub(crate) async fn read_long_text(
-    field: &mut Field<'_>,
-    error_message: &str,
-) -> ApiResult<String> {
-    read_field_text_limited(field, MAX_LONG_TEXT_FIELD_BYTES, error_message).await
 }

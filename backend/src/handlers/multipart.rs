@@ -1,8 +1,12 @@
 use crate::{
+    constants::multipart::{
+        MAX_LONG_TEXT_FIELD_BYTES, MAX_SHORT_TEXT_FIELD_BYTES, MAX_TEXT_FIELDS,
+        MAX_TOTAL_TEXT_BYTES,
+    },
     error::{ApiError, ApiResult},
     infra::{
         image::convert_to_avif_blocking,
-        multipart::{read_field_bytes_limited, read_long_text, read_short_text},
+        multipart::{read_field_bytes_limited, read_field_text_limited},
     },
     models::metodo_donacion::{sanitize_svg, validate_svg_file_metadata},
     state::AppState,
@@ -43,6 +47,8 @@ impl MultipartForm {
         media_rule: MediaRule<'_>,
     ) -> ApiResult<Self> {
         let mut fields = HashMap::new();
+        let mut text_field_count: usize = 0;
+        let mut total_text_bytes: usize = 0;
         let mut images = Vec::new();
         let mut svg = None;
         let mut media_permit = None;
@@ -108,12 +114,27 @@ impl MultipartForm {
                     svg = Some(sanitize_svg(&bytes)?);
                 }
                 _ => {
+                    if text_field_count >= MAX_TEXT_FIELDS {
+                        return Err(ApiError::BadRequest(
+                            "El formulario supera la cantidad máxima de campos de texto permitidos."
+                                .into(),
+                        ));
+                    }
                     let err_msg = format!("Campo '{name}' inválido.");
-                    let val = if long_text_fields.contains(&name.as_str()) {
-                        read_long_text(&mut field, &err_msg).await?
+                    let field_max = if long_text_fields.contains(&name.as_str()) {
+                        MAX_LONG_TEXT_FIELD_BYTES
                     } else {
-                        read_short_text(&mut field, &err_msg).await?
+                        MAX_SHORT_TEXT_FIELD_BYTES
                     };
+                    let remaining_bytes = MAX_TOTAL_TEXT_BYTES.saturating_sub(total_text_bytes);
+                    let val = read_field_text_limited(
+                        &mut field,
+                        field_max.min(remaining_bytes),
+                        &err_msg,
+                    )
+                    .await?;
+                    text_field_count += 1;
+                    total_text_bytes = total_text_bytes.saturating_add(val.len());
                     fields.insert(name, val);
                 }
             }
