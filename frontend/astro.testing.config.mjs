@@ -49,7 +49,7 @@ export default defineConfig({
     inlineStylesheets: 'always',
   },
 
-  security: {
+  experimental: {
     csp: {
       scriptDirective: {
         hashes: ['sha256-4LQTWpwPiC/D5swR0+zGj3hzErCBaJTOqmui5SDvh2Q='],
