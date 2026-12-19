@@ -100,8 +100,6 @@ pub(crate) async fn upload_batch(
     };
 
     let connection = resolve_instagram_connection(state, &ctx).await?;
-    let converted = prepare_batch_images(avif_images, publish).await?;
-    drop(media_permit);
 
     let inserted = repositories::instagram::start_publication(&state.db, request_id).await?;
     if !inserted {
@@ -114,8 +112,32 @@ pub(crate) async fn upload_batch(
     let mut temporary_keys = Vec::new();
     let mut instagram_urls = Vec::new();
 
-    for (index, (avif, jpeg)) in converted.into_iter().enumerate() {
-        if let Some(jpeg) = jpeg {
+    // Process and upload one image at a time while holding `media_permit`,
+    // releasing each JPEG and AVIF buffer immediately after its R2 upload.
+    for (index, avif) in avif_images.into_iter().enumerate() {
+        let avif = if publish {
+            let conversion = tokio::task::spawn_blocking(move || {
+                let jpeg = convert_to_instagram_jpeg(&avif)?;
+                Ok::<_, image::ImageError>((avif, jpeg))
+            })
+            .await
+            .map_err(|_| ApiError::InternalServerError)?;
+
+            let (avif, jpeg) = match conversion {
+                Ok(pair) => pair,
+                Err(err) => {
+                    error!(index, error = %err, "Could not convert donation image for Instagram");
+                    let result = record_batch_failure(
+                        state,
+                        &ctx,
+                        &uploaded_slots,
+                        "No se pudo procesar una imagen para Instagram",
+                    )
+                    .await;
+                    return Ok(result);
+                }
+            };
+
             let key = format!("instagram-temp/{request_id}/{index}.jpg");
             if let Err(err) = state.r2.upload_jpeg(&key, jpeg).await {
                 error!(key = %key, error = %err, "R2 Instagram JPEG upload failed");
@@ -130,7 +152,10 @@ pub(crate) async fn upload_batch(
             }
             instagram_urls.push(state.instagram.image_url(&key));
             temporary_keys.push(key);
-        }
+            avif
+        } else {
+            avif
+        };
 
         let mut transaction = state.db.begin().await?;
         let slot = repositories::img_donation::reserve_next_slot(&mut transaction).await?;
@@ -149,6 +174,10 @@ pub(crate) async fn upload_batch(
         transaction.commit().await?;
         uploaded_slots.push(slot);
     }
+
+    // All image buffers are uploaded and dropped; release the media slot before
+    // waiting on external Instagram Graph API polling.
+    drop(media_permit);
 
     if let Err(err) = state.frontend_rebuild.mark_pending().await {
         error!(error = %err, "Frontend rebuild could not be scheduled");
@@ -197,28 +226,6 @@ async fn resolve_instagram_connection(
     }
 
     Ok(Some(connection))
-}
-
-async fn prepare_batch_images(
-    avif_images: Vec<Vec<u8>>,
-    publish: bool,
-) -> ApiResult<Vec<(Vec<u8>, Option<Vec<u8>>)>> {
-    let mut converted = Vec::with_capacity(avif_images.len());
-    for avif in avif_images {
-        if publish {
-            let (avif, jpeg) = tokio::task::spawn_blocking(move || {
-                let jpeg = convert_to_instagram_jpeg(&avif)?;
-                Ok::<_, image::ImageError>((avif, jpeg))
-            })
-            .await
-            .map_err(|_| ApiError::InternalServerError)?
-            .map_err(|_| ApiError::BadRequest("Una imagen no se pudo procesar".into()))?;
-            converted.push((avif, Some(jpeg)));
-        } else {
-            converted.push((avif, None));
-        }
-    }
-    Ok(converted)
 }
 
 async fn finalize_publication(

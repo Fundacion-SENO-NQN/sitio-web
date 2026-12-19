@@ -1,9 +1,8 @@
 use crate::{
     auth::{AuthUser, permissions::ADMIN_MIEMBROS},
     constants::media::MAX_IMAGE_BYTES,
-    error::{ApiError, ApiResult},
+    error::ApiResult,
     handlers::multipart::{MediaRule, MultipartForm},
-    infra::{image::convert_to_avif_blocking, multipart::read_field_bytes_limited},
     models::equipo::{ChangeOrderEquipo, CreateEquipo, Equipo, UpdateEquipo},
     services,
     state::AppState,
@@ -14,6 +13,7 @@ use axum::{
     http::StatusCode,
 };
 use std::sync::Arc;
+use tokio::sync::OwnedSemaphorePermit;
 
 pub(crate) async fn get_all_equipo(
     State(state): State<Arc<AppState>>,
@@ -34,7 +34,7 @@ pub(crate) async fn create_equipo(
     multipart: Multipart,
 ) -> ApiResult<(StatusCode, Json<Equipo>)> {
     let service_id = user.require_service(ADMIN_MIEMBROS)?;
-    let (data, avif_image) = parse_create_multipart(&state, multipart).await?;
+    let (data, avif_image, _media_permit) = parse_create_multipart(&state, multipart).await?;
 
     let member = services::equipo::create(&state, user.id, service_id, data, avif_image).await?;
 
@@ -48,7 +48,7 @@ pub(crate) async fn patch_equipo(
     multipart: Multipart,
 ) -> ApiResult<Json<Equipo>> {
     let service_id = user.require_service(ADMIN_MIEMBROS)?;
-    let (update, avif_image) = parse_patch_multipart(&state, multipart).await?;
+    let (update, avif_image, _media_permit) = parse_patch_multipart(&state, multipart).await?;
     let member =
         services::equipo::update(&state, user.id, service_id, id, update, avif_image).await?;
     Ok(Json(member))
@@ -86,7 +86,7 @@ const EQUIPO_MEDIA: fn(&AppState) -> MediaRule<'_> = |state| MediaRule::Avif {
 async fn parse_create_multipart(
     state: &AppState,
     multipart: Multipart,
-) -> ApiResult<(CreateEquipo, Vec<u8>)> {
+) -> ApiResult<(CreateEquipo, Vec<u8>, Option<OwnedSemaphorePermit>)> {
     let mut form = MultipartForm::parse(multipart, &["descripcion"], EQUIPO_MEDIA(state)).await?;
 
     let data = CreateEquipo {
@@ -97,14 +97,14 @@ async fn parse_create_multipart(
     };
     let image = form.require_single_image("La imagen es requerida")?;
 
-    Ok((data, image))
+    Ok((data, image, form.media_permit))
 }
 
 async fn parse_patch_multipart(
     state: &AppState,
     multipart: Multipart,
-) -> ApiResult<(UpdateEquipo, Option<Vec<u8>>)> {
-    let mut form = MultipartForm::parse(multipart, &["descripcion"], EQUIPO_MEDIA(state)).await?;
+) -> ApiResult<(UpdateEquipo, Option<Vec<u8>>, Option<OwnedSemaphorePermit>)> {
+    let form = MultipartForm::parse(multipart, &["descripcion"], EQUIPO_MEDIA(state)).await?;
 
     let update = UpdateEquipo {
         nombre: form.patch_non_empty("nombre", "El nombre no puede estar vacío")?,
@@ -114,35 +114,5 @@ async fn parse_patch_multipart(
         orden: None,
     };
 
-    Ok((update, form.images.into_iter().next()))
-}
-
-async fn read_member_image(
-    state: &AppState,
-    field: &mut axum::extract::multipart::Field<'_>,
-    avif_image: &mut Option<Vec<u8>>,
-    media_permit: &mut Option<tokio::sync::OwnedSemaphorePermit>,
-) -> ApiResult<()> {
-    if avif_image.is_some() {
-        return Err(ApiError::BadRequest(
-            "Cada miembro admite una sola fotografía.".into(),
-        ));
-    }
-
-    if media_permit.is_none() {
-        *media_permit = Some(state.acquire_media_slot().await?);
-    }
-
-    let raw_bytes = read_field_bytes_limited(
-        field,
-        MAX_IMAGE_BYTES,
-        "Imagen inválida",
-        "La imagen está vacía",
-        "La fotografía supera el límite de 12 MB.",
-    )
-    .await?;
-
-    *avif_image =
-        Some(convert_to_avif_blocking(raw_bytes, "Member", "No se pudo procesar la imagen").await?);
-    Ok(())
+    Ok((update, form.images.into_iter().next(), form.media_permit))
 }

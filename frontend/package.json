@@ -29,19 +29,22 @@
   },
   "dependencies": {
     "@astrojs/sitemap": "^3.7.3",
-    "astro": "^7.4.13",
+    "astro": "^5.15.9",
     "dotenv": "^18.0.5",
     "sortablejs": "^1.15.7"
   },
   "devDependencies": {
     "@astrojs/check": "^0.9.12",
     "@testing-library/jest-dom": "^7.0.1",
+    "dependency-cruiser": "^18.9.1",
     "jsdom": "^29.1.1",
     "typescript": "^6.0.3",
     "vitest": "^5.0.4",
     "wrangler": "^4.151.3"
   },
   "allowScripts": {
-    "esbuild@0.28.2": true
+    "esbuild@0.25.12": true,
+    "sharp@0.34.5": true,
+    "workerd@1.20261216.1": true
   }
 }

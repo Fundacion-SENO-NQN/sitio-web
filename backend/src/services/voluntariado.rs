@@ -24,6 +24,12 @@ pub(crate) async fn create_solicitud(
         ));
     }
 
+    let _email_permit = state.password_reset.email_slot().ok_or_else(|| {
+        ApiError::ServiceUnavailable(
+            "Hay varias solicitudes en curso. Volvé a intentar en un minuto.".into(),
+        )
+    })?;
+
     let created = repository::create(&state.db, &solicitud)
         .await
         .map_err(|database_error| {

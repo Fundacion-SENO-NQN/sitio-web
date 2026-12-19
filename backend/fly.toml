@@ -7,7 +7,7 @@ swap_size_mb = 256
 [env]
 PORT = "8080"
 MEDIA_MAX_CONCURRENCY = "1"
-ARGON2_MAX_CONCURRENCY = "2"
+ARGON2_MAX_CONCURRENCY = "1"
 
 [http_service]
 internal_port = 8080
@@ -19,6 +19,11 @@ auto_start_machines = true
 # y el primer request desde el frontend tras reposo.
 min_machines_running = 1
 processes = ["app"]
+
+[http_service.concurrency]
+type = "requests"
+soft_limit = 15
+hard_limit = 20
 
 [[vm]]
 cpu_kind = "shared"

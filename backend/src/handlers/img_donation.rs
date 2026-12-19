@@ -24,7 +24,8 @@ pub(crate) async fn upload_donation_image(
     mut multipart: Multipart,
 ) -> ApiResult<StatusCode> {
     let service_id = user.require_service(UPLOAD_IMG_DONATION)?;
-    let converted_image = extract_and_convert_single_image(&state, &mut multipart).await?;
+    let (converted_image, _media_permit) =
+        extract_and_convert_single_image(&state, &mut multipart).await?;
     services::img_donation::upload_single(&state, user.id, service_id, converted_image).await?;
     Ok(StatusCode::OK)
 }
@@ -56,7 +57,7 @@ pub(crate) async fn batch_status(
 async fn extract_and_convert_single_image(
     state: &AppState,
     multipart: &mut Multipart,
-) -> ApiResult<Vec<u8>> {
+) -> ApiResult<(Vec<u8>, Option<OwnedSemaphorePermit>)> {
     let mut converted_image: Option<Vec<u8>> = None;
     let mut media_permit = None;
 
@@ -97,9 +98,11 @@ async fn extract_and_convert_single_image(
         converted_image = Some(avif);
     }
 
-    converted_image.ok_or_else(|| {
+    let image = converted_image.ok_or_else(|| {
         ApiError::BadRequest("No se proporcionó ninguna imagen en el campo \"image\".".into())
-    })
+    })?;
+
+    Ok((image, media_permit))
 }
 
 async fn parse_batch_multipart(

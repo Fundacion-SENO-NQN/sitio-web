@@ -39,10 +39,13 @@ impl AppState {
         config: &AppConfig,
     ) -> Result<Self, Box<dyn std::error::Error + Send + Sync>> {
         let db = db::connection::connect().await?;
+        let http = reqwest::Client::builder()
+            .timeout(Duration::from_secs(30))
+            .build()?;
         let email = EmailService::from_env()?;
         let r2 = R2Storage::from_env().await?;
-        let frontend_rebuild = FrontendRebuildService::from_env(db.clone());
-        let instagram = InstagramService::from_env()?;
+        let frontend_rebuild = FrontendRebuildService::from_env(db.clone(), http.clone());
+        let instagram = InstagramService::from_env(http)?;
         // let whatsapp = WhatsAppService::from_env()?;
         let password_reset = PasswordResetService::from_env()?;
 

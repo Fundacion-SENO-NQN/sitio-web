@@ -14,10 +14,14 @@ use axum::{
     Json,
     body::Body,
     extract::{Multipart, Path, Query, State},
-    http::{StatusCode, header::CONTENT_TYPE},
+    http::{
+        HeaderMap, HeaderValue, StatusCode,
+        header::{CONTENT_LENGTH, CONTENT_TYPE},
+    },
     response::IntoResponse,
 };
 use std::sync::Arc;
+use tokio::sync::OwnedSemaphorePermit;
 
 pub(crate) async fn get_all(State(state): State<Arc<AppState>>) -> ApiResult<Json<Vec<Noticia>>> {
     Ok(Json(services::noticia::list_all(&state).await?))
@@ -42,12 +46,15 @@ pub(crate) async fn proxy_image(
     Query(query): Query<ProxyImageQuery>,
 ) -> ApiResult<impl IntoResponse> {
     admin.require(ADMIN_NOTICIAS)?;
-    let bytes = services::noticia::get_image_bytes(&state, query.id, query.index).await?;
-    Ok((
-        StatusCode::OK,
-        [(CONTENT_TYPE, "image/avif")],
-        Body::from(bytes),
-    ))
+    let object = services::noticia::get_image_stream(&state, query.id, query.index).await?;
+    let mut headers = HeaderMap::new();
+    headers.insert(CONTENT_TYPE, HeaderValue::from_static("image/avif"));
+    if let Some(len) = object.content_length
+        && let Ok(val) = HeaderValue::from_str(&len.to_string())
+    {
+        headers.insert(CONTENT_LENGTH, val);
+    }
+    Ok((StatusCode::OK, headers, Body::from_stream(object.stream)))
 }
 
 pub(crate) async fn create(
@@ -56,7 +63,7 @@ pub(crate) async fn create(
     multipart: Multipart,
 ) -> ApiResult<impl IntoResponse> {
     let service_id = admin.require_service(ADMIN_NOTICIAS)?;
-    let payload = parse_multipart(&state, multipart).await?;
+    let (payload, _media_permit) = parse_multipart(&state, multipart).await?;
     let noticia = services::noticia::create(&state, admin.id, service_id, payload).await?;
     Ok((StatusCode::CREATED, Json(noticia)))
 }
@@ -68,7 +75,7 @@ pub(crate) async fn update(
     multipart: Multipart,
 ) -> ApiResult<Json<Noticia>> {
     let service_id = admin.require_service(ADMIN_NOTICIAS)?;
-    let payload = parse_multipart(&state, multipart).await?;
+    let (payload, _media_permit) = parse_multipart(&state, multipart).await?;
     let updated = services::noticia::update(&state, admin.id, service_id, id, payload).await?;
     Ok(Json(updated))
 }
@@ -93,7 +100,10 @@ pub(crate) async fn change_order(
     Ok(StatusCode::NO_CONTENT)
 }
 
-async fn parse_multipart(state: &AppState, multipart: Multipart) -> ApiResult<NoticiaMultipart> {
+async fn parse_multipart(
+    state: &AppState,
+    multipart: Multipart,
+) -> ApiResult<(NoticiaMultipart, Option<OwnedSemaphorePermit>)> {
     let media = MediaRule::Avif {
         state,
         fields: &["images", "imagenes", "image"],
@@ -104,10 +114,12 @@ async fn parse_multipart(state: &AppState, multipart: Multipart) -> ApiResult<No
     };
     let form = MultipartForm::parse(multipart, &["contenido"], media).await?;
 
-    Ok(NoticiaMultipart {
+    let payload = NoticiaMultipart {
         titulo: form.raw_text("titulo"),
         contenido: form.raw_text("contenido"),
         fecha: form.raw_text("fecha"),
         images: form.images,
-    })
+    };
+
+    Ok((payload, form.media_permit))
 }

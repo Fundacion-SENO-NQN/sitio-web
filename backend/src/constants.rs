@@ -43,19 +43,22 @@ pub(crate) mod avif {
     pub(crate) const AVIF_SPEED: u8 = 10;
     pub(crate) const AVIF_QUALITY: u8 = 70;
     pub(crate) const AVIF_ENCODE_THREADS: usize = 1;
+    pub(crate) const MAX_AVIF_PASSTHROUGH_BYTES: usize = 2 * 1024 * 1024;
 
     /// Maximum input dimensions and pixel count accepted before decoding pixels.
-    /// 25 MP accommodates standard 12-24 MP smartphone/DSLR photos (e.g. 6000x4000)
-    /// while blocking decompression bombs before pixel allocation.
+    /// 16 MP / 64 MiB accommodates high-res photos while keeping peak RAM safely
+    /// inside a 256 MB VM during decoding and u8 SIMD resizing.
     pub(crate) const MAX_INPUT_WIDTH: u32 = 8192;
     pub(crate) const MAX_INPUT_HEIGHT: u32 = 8192;
-    pub(crate) const MAX_INPUT_PIXELS: u64 = 25_000_000;
-    pub(crate) const MAX_DECODE_ALLOC_BYTES: u64 = 100 * 1024 * 1024;
+    pub(crate) const MAX_INPUT_PIXELS: u64 = 16_000_000;
+    pub(crate) const MAX_DECODE_ALLOC_BYTES: u64 = 64 * 1024 * 1024;
 }
 
 pub(crate) mod multipart {
     pub(crate) const MAX_SHORT_TEXT_FIELD_BYTES: usize = 64 * 1024;
     pub(crate) const MAX_LONG_TEXT_FIELD_BYTES: usize = 256 * 1024;
+    pub(crate) const MAX_TEXT_FIELDS: usize = 32;
+    pub(crate) const MAX_TOTAL_TEXT_BYTES: usize = 512 * 1024;
 }
 
 pub(crate) mod body {
