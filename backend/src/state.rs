@@ -11,6 +11,7 @@ use crate::{
         password_reset::PasswordResetService,
         profile::ProfileService,
         // whatsapp::WhatsAppService,
+        whatsapp_webhook::WhatsAppWebhookService,
     },
 };
 use sqlx::PgPool;
@@ -28,6 +29,7 @@ pub(crate) struct AppState {
     pub(crate) frontend_rebuild: FrontendRebuildService,
     pub(crate) instagram: InstagramService,
     // pub(crate) whatsapp: WhatsAppService,
+    pub(crate) whatsapp_webhook: WhatsAppWebhookService,
     pub(crate) jwt_secret: String,
     pub(crate) media_slots: Arc<Semaphore>,
     pub(crate) background_tasks: BackgroundTaskTracker,
@@ -47,6 +49,7 @@ impl AppState {
         let frontend_rebuild = FrontendRebuildService::from_env(db.clone(), http.clone());
         let instagram = InstagramService::from_env(http)?;
         // let whatsapp = WhatsAppService::from_env()?;
+        let whatsapp_webhook = WhatsAppWebhookService::from_env();
         let password_reset = PasswordResetService::from_env()?;
 
         frontend_rebuild.clone().start();
@@ -61,6 +64,7 @@ impl AppState {
             frontend_rebuild,
             instagram,
             // whatsapp,
+            whatsapp_webhook,
             jwt_secret: config.jwt_secret.clone(),
             media_slots: Arc::new(Semaphore::new(config.media_concurrency)),
             background_tasks: BackgroundTaskTracker::default(),
