@@ -21,6 +21,7 @@ mod service;
 mod user;
 mod voluntariado;
 // mod whatsapp;
+mod whatsapp_webhook;
 
 pub(crate) fn router() -> Router<Arc<AppState>> {
     Router::new()
@@ -33,6 +34,7 @@ pub(crate) fn router() -> Router<Arc<AppState>> {
         .merge(instagram::routes())
         .merge(maintenance::routes())
         // .merge(whatsapp::routes())
+        .merge(whatsapp_webhook::routes())
         .merge(auth::routes())
         .merge(profile::routes())
         .merge(user::routes())
