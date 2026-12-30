@@ -1,11 +1,13 @@
 use crate::{
     error::ApiResult,
-    models::history::{HistoryEntry, HistoryMethod, HistoryPageResponse, ValidatedHistoryFilter},
+    models::history::{
+        HistoryEntry, HistoryMethod, HistoryPageResponse, ValidatedHistoryFilter, snapshots_differ,
+    },
 };
 use chrono::{DateTime, Utc};
 use serde_json::Value;
 use sqlx::{FromRow, PgPool};
-use tracing::error;
+use tracing::{debug, error};
 
 #[derive(Debug, FromRow)]
 struct HistoryRow {
@@ -107,6 +109,27 @@ pub async fn record(
             "Could not record history entry"
         );
     }
+}
+
+/// Records a `PATCH` audit entry only when the update actually changed
+/// something. Requests that resend the same values (or only touch volatile
+/// timestamps) are silently skipped so the history is not polluted.
+pub async fn record_update(
+    db: &PgPool,
+    user_id: i64,
+    service_id: i64,
+    before: Option<Value>,
+    after: Option<Value>,
+) {
+    if !snapshots_differ(&before, &after) {
+        debug!(
+            user_id,
+            service_id, "Skipping history entry: update did not change any field"
+        );
+        return;
+    }
+
+    record(db, user_id, service_id, HistoryMethod::Patch, before, after).await;
 }
 
 /// Resolves `service_id` from `public.services` by its unique `name` and records an audit entry.

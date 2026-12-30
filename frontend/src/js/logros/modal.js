@@ -1,7 +1,11 @@
 import { createFormModalController } from '../common/modalController.js'
 import { focusSoon, requireElement } from '../common/dom.js'
 import { buildAchievementFormData } from './formData.js'
-import { getToken } from '../common/api.js'
+import {
+  createImageSelectionTracker,
+  loadCurrentImageFiles,
+} from '../common/imageSelection.js'
+import { showToast } from '../common/toast.js'
 
 /* ==========================================================
    MODAL FACTORY
@@ -32,6 +36,12 @@ export function createLogroModal({
     '#description',
     'campo de descripción del logro',
   )
+
+  /*
+   * Recuerda las imágenes precargadas al editar para enviar
+   * archivos únicamente cuando el usuario los modificó.
+   */
+  const imageTracker = createImageSelectionTracker()
 
   /* ========================================================
      PETICIONES
@@ -128,6 +138,7 @@ export function createLogroModal({
         titleInput,
         contentInput,
         imagePicker,
+        imageTracker,
       })
     },
 
@@ -139,7 +150,11 @@ export function createLogroModal({
 
         orden: editing ? Number(item?.orden) : 0,
 
-        image: imagePicker.files.length > 0 ? imagePicker.files : null,
+        /*
+         * Si la selección es idéntica a la precargada, no se
+         * envían imágenes y el backend conserva las actuales.
+         */
+        image: imageTracker.filesToSend(imagePicker.files),
       })
     },
 
@@ -158,6 +173,8 @@ export function createLogroModal({
     },
 
     onOpenCreate() {
+      imageTracker.clear()
+
       imagePicker.setRequired(true)
       imagePicker.setHelpText('Seleccioná hasta 3 imágenes para el logro.')
     },
@@ -169,48 +186,32 @@ export function createLogroModal({
         'Podés reordenar, agregar o eliminar las imágenes.',
       )
 
-      const IMG_URL = (
-        import.meta.env.PUBLIC_IMG_URL ??
-        'https://pub-508ef05ca2d548c1b336a8b1f0f31c83.r2.dev'
-      ).replace(/\/+$/, '')
+      imageTracker.clear()
 
-      const API_URL = (import.meta.env.PUBLIC_API_URL ?? '').replace(/\/+$/, '')
+      const files = await loadCurrentImageFiles({
+        endpoint: '/logros/proxy-image',
+        id: item.id,
+        count: item.image_count ?? 1,
+        fileName: (index) => `logro_${item.id}_img_${index + 1}.avif`,
+      })
 
-      const count = item.image_count ?? 1
-      const directory = 'img_logros'
-      const id = item.id
+      if (!files || files.length === 0) {
+        showToast(
+          'No se pudieron cargar las imágenes actuales. Se conservarán sin cambios.',
+          'warning',
+        )
 
-      const files = [];
-
-      for (let index = 0; index < count; index++) {
-        const proxyUrl = `${API_URL}/logros/proxy-image?id=${id}&index=${index}`;
-        const fileName = `logro_${id}_img_${index + 1}.avif`;
-
-        try {
-          // Adding a fetch option cache to ensure we get the fresh image without using query params that might break R2 CORS/Routing.
-          const token = getToken()
-          const headers = {}
-          if (token) headers['Authorization'] = `Bearer ${token}`
-
-          const response = await fetch(proxyUrl, { headers, cache: 'no-cache' });
-          if (response.ok) {
-            const blob = await response.blob();
-            const file = new File([blob], fileName, { type: blob.type });
-            files.push(file);
-          } else {
-            console.error(`Fetch not ok for image ${index + 1} for achievement ${id}`);
-          }
-        } catch (error) {
-          console.error(`Failed to fetch image ${index + 1} for achievement ${id}`, error);
-        }
+        return
       }
 
-      if (files.length > 0) {
-        imagePicker.setFiles(files, { synchronizeInput: true });
-      }
+      imagePicker.setFiles(files, { synchronizeInput: true })
+
+      imageTracker.setOriginal(imagePicker.files)
     },
 
     onClose() {
+      imageTracker.clear()
+
       imagePicker.setDisabled(false)
       imagePicker.reset()
       imagePicker.setRequired(false)
@@ -222,7 +223,13 @@ export function createLogroModal({
    VALIDACIÓN
 ========================================================== */
 
-function validarFormulario({ editing, titleInput, contentInput, imagePicker }) {
+function validarFormulario({
+  editing,
+  titleInput,
+  contentInput,
+  imagePicker,
+  imageTracker,
+}) {
   const titulo = titleInput.value.trim()
 
   if (titulo.length < 3) {
@@ -242,6 +249,14 @@ function validarFormulario({ editing, titleInput, contentInput, imagePicker }) {
   }
 
   imagePicker.validate()
+
+  /*
+   * Al crear, la imagen es obligatoria. Al editar solo se exige
+   * cuando las imágenes actuales se precargaron (el usuario las
+   * puede haber quitado todas); si no se pudieron cargar, un
+   * selector vacío significa "conservar las actuales".
+   */
+  if (editing && !imageTracker.hasOriginal) return
 
   try {
     imagePicker.requireFiles('La imagen es requerida.')

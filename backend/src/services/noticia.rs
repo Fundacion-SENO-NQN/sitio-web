@@ -153,11 +153,10 @@ pub(crate) async fn update(
     .await?
     .ok_or_else(|| ApiError::BadRequest(String::from("La noticia no existe.")))?;
 
-    repositories::history::record(
+    repositories::history::record_update(
         &state.db,
         admin_id,
         service_id,
-        HistoryMethod::Patch,
         to_json(&current),
         to_json_with_flag(&updated, "imagenes_actualizadas", has_new_images),
     )

@@ -124,3 +124,33 @@ fn snapshot_helpers_annotate_and_sort_cleanly() {
     assert_eq!(order["elementos"][0]["id"], 20);
     assert_eq!(order["elementos"][1]["id"], 10);
 }
+
+#[test]
+fn snapshots_differ_ignores_identical_and_volatile_fields() {
+    use crate::models::history::snapshots_differ;
+    use serde_json::json;
+
+    let before = Some(json!({"id": 1, "fecha": "4 de noviembre de 2026", "cant_img": 2, "created_at": "a"}));
+    let same = Some(json!({"id": 1, "fecha": "4 de noviembre de 2026", "cant_img": 2, "created_at": "b"}));
+    assert!(!snapshots_differ(&before, &same));
+
+    // Missing key and explicit null are equivalent.
+    let with_null = Some(json!({"id": 1, "nota": null}));
+    let without = Some(json!({"id": 1}));
+    assert!(!snapshots_differ(&with_null, &without));
+}
+
+#[test]
+fn snapshots_differ_detects_date_and_image_flag_changes() {
+    use crate::models::history::snapshots_differ;
+    use serde_json::json;
+
+    let before = Some(json!({"id": 1, "fecha": "1 de enero de 2026"}));
+    let new_date = Some(json!({"id": 1, "fecha": "4 de noviembre de 2026"}));
+    assert!(snapshots_differ(&before, &new_date));
+
+    let plain = Some(json!({"id": 1, "name": "A"}));
+    let flagged = to_json_with_flag(&json!({"id": 1, "name": "A"}), "imagen_actualizada", true);
+    assert!(snapshots_differ(&plain, &flagged));
+    assert!(!snapshots_differ(&plain, &plain));
+}

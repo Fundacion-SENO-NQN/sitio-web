@@ -1,5 +1,27 @@
 import { describe, it, expect } from 'vitest'
-import { validateNewsImage } from './formData.js'
+import { buildNewsFormData, validateNewsImage } from './formData.js'
+
+describe('buildNewsFormData fecha', () => {
+  const base = { titulo: 'Título', contenido: 'Contenido' }
+
+  it('sends the typed date so the backend does not fall back to today', () => {
+    const formData = buildNewsFormData({
+      ...base,
+      fecha: '  4 de noviembre de 2026 '
+    })
+
+    expect(formData.get('fecha')).toBe('4 de noviembre de 2026')
+  })
+
+  it('omits the date when empty (create: server default, edit: keep current)', () => {
+    expect(buildNewsFormData({ ...base, fecha: '   ' }).has('fecha')).toBe(false)
+    expect(buildNewsFormData(base).has('fecha')).toBe(false)
+  })
+
+  it('does not send images when none are provided', () => {
+    expect(buildNewsFormData({ ...base, images: [] }).has('images')).toBe(false)
+  })
+})
 
 describe('validateNewsImage', () => {
   it('returns the image if it is a valid File (jpg, < 12 MB)', () => {
