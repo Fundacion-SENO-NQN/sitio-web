@@ -2,6 +2,7 @@ use crate::{
     error::{ApiError, ApiResult},
     utils::validation::validate_order_entries,
 };
+pub(crate) use crate::utils::validation::validate_url;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
@@ -140,14 +141,4 @@ pub(crate) fn build_url_patch(
         url,
         titulo: title_patch,
     }))
-}
-
-pub(crate) fn validate_url(url: &str) -> ApiResult<()> {
-    if !url.starts_with("https://") && !url.starts_with("http://") {
-        return Err(ApiError::BadRequest(
-            "La URL debe comenzar con http:// o https://.".into(),
-        ));
-    }
-
-    Ok(())
 }

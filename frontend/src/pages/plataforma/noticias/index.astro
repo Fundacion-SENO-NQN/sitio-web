@@ -116,6 +116,7 @@ import '../../../style/noticias.css'
               <th scope="col">Fecha</th>
               <th scope="col">Imágenes</th>
               <th scope="col">Creada</th>
+              <th scope="col">Enlace</th>
               <th scope="col">Acciones</th>
             </tr>
           </thead>
@@ -247,6 +248,57 @@ import '../../../style/noticias.css'
                   Si dejás este campo vacío al crear una noticia, el servidor
                   utilizará automáticamente la fecha actual.
                 </span>
+              </label>
+            </div>
+          </section>
+
+          <section
+            class="formSection form-seccion"
+            aria-labelledby="enlace-noticia-titulo"
+          >
+            <header class="formSectionHeader form-seccion-cabecera">
+              <div>
+                <h3 id="enlace-noticia-titulo">Enlace externo</h3>
+
+                <p>
+                  Podés agregar un formulario de inscripción, una publicación o
+                  cualquier página relacionada.
+                </p>
+              </div>
+            </header>
+
+            <div class="formGrid form-grid">
+              <label class="formField campo">
+                <span class="formLabel campo-label">
+                  URL
+
+                  <span class="optionalLabel opcional"> Opcional </span>
+                </span>
+
+                <input
+                  id="noticia-url"
+                  name="url"
+                  type="url"
+                  inputmode="url"
+                  maxlength="1000"
+                  placeholder="https://..."
+                />
+              </label>
+
+              <label class="formField campo">
+                <span class="formLabel campo-label">
+                  Texto del botón
+
+                  <span class="optionalLabel opcional"> Opcional </span>
+                </span>
+
+                <input
+                  id="noticia-url-titulo"
+                  name="url_titulo"
+                  type="text"
+                  maxlength="160"
+                  placeholder="Ej.: Formulario de inscripción"
+                />
               </label>
             </div>
           </section>

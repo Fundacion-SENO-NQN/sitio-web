@@ -31,6 +31,16 @@ export function buildNewsFormData({
   fecha,
   date,
 
+  url = '',
+
+  /*
+   * Aceptamos múltiples nombres para mantener paridad con
+   * Eventos y facilitar el uso desde distintos formularios.
+   */
+  urlTitulo = '',
+  urlTitle = '',
+  url_titulo = '',
+
   /*
    * Compatibilidad con componentes antiguos que entregan
    * una única imagen.
@@ -59,12 +69,22 @@ export function buildNewsFormData({
 
   const normalizedOrder = normalizeOrder(orden ?? order ?? 0)
 
+  const cleanUrl = cleanOptionalText(url)
+
+  const cleanUrlTitle = cleanOptionalText(urlTitulo || urlTitle || url_titulo)
+
   const normalizedImages = normalizeImageSelection({
     image,
     images
   })
 
   validateNewsImages(normalizedImages)
+
+  validateNewsUrl({
+    url: cleanUrl,
+
+    urlTitle: cleanUrlTitle
+  })
 
   const formData = new FormData()
 
@@ -92,6 +112,14 @@ export function buildNewsFormData({
   const normalizedDate = String(fecha ?? date ?? '').trim()
 
   if (normalizedDate) formData.append('fecha', normalizedDate)
+
+  /*
+   * Una URL vacía permite eliminar el enlace anteriormente
+   * relacionado con la noticia durante un PATCH.
+   */
+  formData.append('url', cleanUrl)
+
+  formData.append('url_titulo', cleanUrlTitle)
 
   /*
    * Todos los archivos utilizan el mismo nombre de campo.
@@ -152,6 +180,26 @@ export function validateNewsImages(images) {
 }
 
 export const validateImages = validateNewsImages
+
+/* ==========================================================
+   URL VALIDATION
+========================================================== */
+
+export function validateNewsUrl({ url, urlTitle } = {}) {
+  const cleanUrl = cleanOptionalText(url)
+
+  const cleanUrlTitle = cleanOptionalText(urlTitle)
+
+  if (cleanUrlTitle && !cleanUrl)
+    throw new Error(
+      'No podés agregar un texto para el botón sin ingresar una URL.'
+    )
+
+  if (cleanUrl && !isValidHttpUrl(cleanUrl))
+    throw new Error('La URL debe comenzar con http:// o https://.')
+
+  return true
+}
 
 /* ==========================================================
    CREATE VALIDATION
@@ -275,4 +323,22 @@ function cleanRequiredText(value, errorMessage) {
   }
 
   return cleaned
+}
+
+function cleanOptionalText(value) {
+  return String(value ?? '').trim()
+}
+
+/* ==========================================================
+   URL
+========================================================== */
+
+function isValidHttpUrl(value) {
+  try {
+    const parsedUrl = new URL(value)
+
+    return parsedUrl.protocol === 'http:' || parsedUrl.protocol === 'https:'
+  } catch {
+    return false
+  }
 }

@@ -62,6 +62,8 @@ export const noticiasController = createListController({
       noticia.titulo,
       noticia.contenido,
       noticia.fecha,
+      noticia.url,
+      noticia.url_titulo,
       noticia.created_at
     ]
   },

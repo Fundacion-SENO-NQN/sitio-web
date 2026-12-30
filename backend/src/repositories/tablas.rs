@@ -20,7 +20,6 @@ use crate::models::{
     equipo::Equipo,
     logro::Logro,
     metodo_donacion::MetodoDonacion,
-    noticia::Noticia,
     role::Role,
     service::Service,
     tabla::{Columna, Tabla, TipoColumna as Tipo},
@@ -87,6 +86,7 @@ pub static LOGROS_FAV: Tabla = Tabla::nueva(
     ],
 );
 
+/// Sin `Entidad`: `Noticia` incluye columnas de `url_noticias` (LEFT JOIN).
 pub static NOTICIAS: Tabla = Tabla::nueva(
     "noticias",
     "id",
@@ -98,6 +98,7 @@ pub static NOTICIAS: Tabla = Tabla::nueva(
         Columna::solo_insercion("orden", Tipo::I64),
         Columna::requerida("contenido", Tipo::String),
         Columna::requerida("cant_img", Tipo::I64),
+        Columna::opcional("url_id", Tipo::I64),
     ],
 );
 
@@ -235,10 +236,6 @@ impl Entidad for Equipo {
 
 impl Entidad for Logro {
     const TABLA: &'static Tabla = &LOGROS;
-}
-
-impl Entidad for Noticia {
-    const TABLA: &'static Tabla = &NOTICIAS;
 }
 
 impl Entidad for MetodoDonacion {

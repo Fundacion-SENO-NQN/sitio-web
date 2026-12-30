@@ -82,7 +82,7 @@
 
 .tabla-noticias,
 .newsTable {
-  min-width: 70rem;
+  min-width: 78rem;
 }
 
 /* ==========================================================
@@ -219,6 +219,22 @@
 }
 
 /* ==========================================================
+   LINK
+========================================================== */
+
+.tabla-noticias .enlace-tabla,
+.newsTable .enlace-tabla {
+  max-width: 13rem;
+
+  display: inline-block;
+
+  overflow: hidden;
+
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* ==========================================================
    ACTIONS
 ========================================================== */
 
@@ -304,7 +320,7 @@
 @media (max-width: 900px) {
   .tabla-noticias,
   .newsTable {
-    min-width: 65rem;
+    min-width: 70rem;
   }
 
   .info-noticia,
@@ -335,7 +351,7 @@
 
   .tabla-noticias,
   .newsTable {
-    min-width: 61rem;
+    min-width: 66rem;
   }
 
   .form-noticia textarea,
