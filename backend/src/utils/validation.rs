@@ -93,6 +93,16 @@ pub fn validate_positive_id(id: i64, message: &str) -> ApiResult<()> {
     Ok(())
 }
 
+pub fn validate_url(url: &str) -> ApiResult<()> {
+    if !url.starts_with("https://") && !url.starts_with("http://") {
+        return Err(ApiError::BadRequest(
+            "La URL debe comenzar con http:// o https://.".into(),
+        ));
+    }
+
+    Ok(())
+}
+
 pub fn validate_order_entries<I>(
     items: I,
     require_positive_id: bool,

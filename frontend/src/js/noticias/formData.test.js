@@ -1,5 +1,9 @@
 import { describe, it, expect } from 'vitest'
-import { buildNewsFormData, validateNewsImage } from './formData.js'
+import {
+  buildNewsFormData,
+  validateNewsImage,
+  validateNewsUrl
+} from './formData.js'
 
 describe('buildNewsFormData fecha', () => {
   const base = { titulo: 'Título', contenido: 'Contenido' }
@@ -20,6 +24,62 @@ describe('buildNewsFormData fecha', () => {
 
   it('does not send images when none are provided', () => {
     expect(buildNewsFormData({ ...base, images: [] }).has('images')).toBe(false)
+  })
+})
+
+describe('buildNewsFormData url', () => {
+  const base = { titulo: 'Título', contenido: 'Contenido' }
+
+  it('sends empty url and url_titulo when omitted so PATCH can clear an existing link', () => {
+    const formData = buildNewsFormData(base)
+
+    expect(formData.get('url')).toBe('')
+    expect(formData.get('url_titulo')).toBe('')
+  })
+
+  it('sends trimmed url and url_titulo when provided', () => {
+    const formData = buildNewsFormData({
+      ...base,
+      url: '  https://fundacionseno.org/inscripcion  ',
+      urlTitulo: '  Formulario de inscripción  '
+    })
+
+    expect(formData.get('url')).toBe('https://fundacionseno.org/inscripcion')
+    expect(formData.get('url_titulo')).toBe('Formulario de inscripción')
+  })
+
+  it('accepts url without url_titulo', () => {
+    const formData = buildNewsFormData({
+      ...base,
+      url: 'http://example.com'
+    })
+
+    expect(formData.get('url')).toBe('http://example.com')
+    expect(formData.get('url_titulo')).toBe('')
+  })
+
+  it('rejects url_titulo without url', () => {
+    expect(() =>
+      buildNewsFormData({
+        ...base,
+        urlTitulo: 'Ver más'
+      })
+    ).toThrow(
+      new Error('No podés agregar un texto para el botón sin ingresar una URL.')
+    )
+  })
+
+  it('rejects urls without http:// or https://', () => {
+    expect(() =>
+      validateNewsUrl({ url: 'ftp://example.com', urlTitle: '' })
+    ).toThrow(new Error('La URL debe comenzar con http:// o https://.'))
+
+    expect(() =>
+      buildNewsFormData({
+        ...base,
+        url: 'fundacionseno.org'
+      })
+    ).toThrow(new Error('La URL debe comenzar con http:// o https://.'))
   })
 })
 

@@ -43,6 +43,13 @@ export function createNoticiaModal({
     'campo de fecha de la noticia'
   )
 
+  const urlInput = requireElement('#noticia-url', 'campo de URL de la noticia')
+
+  const urlTitleInput = requireElement(
+    '#noticia-url-titulo',
+    'campo de texto de la URL'
+  )
+
   /*
    * Recuerda las imágenes precargadas al editar para enviar
    * archivos únicamente cuando el usuario los modificó.
@@ -128,6 +135,8 @@ export function createNoticiaModal({
 
         titleInput,
         contentInput,
+        urlInput,
+        urlTitleInput,
 
         imagePicker,
         imageTracker
@@ -141,6 +150,10 @@ export function createNoticiaModal({
         contenido: contentInput.value,
 
         fecha: dateInput.value,
+
+        url: urlInput.value,
+
+        urlTitulo: urlTitleInput.value,
 
         /*
          * Si la selección es idéntica a la precargada, no se
@@ -156,6 +169,10 @@ export function createNoticiaModal({
       contentInput.value = noticia.contenido ?? ''
 
       dateInput.value = noticia.fecha ?? ''
+
+      urlInput.value = noticia.url ?? ''
+
+      urlTitleInput.value = noticia.url_titulo ?? ''
     },
 
     clear(form) {
@@ -227,6 +244,8 @@ function validarFormulario({
 
   titleInput,
   contentInput,
+  urlInput,
+  urlTitleInput,
 
   imagePicker,
   imageTracker
@@ -245,6 +264,24 @@ function validarFormulario({
     focusSoon(contentInput)
 
     throw new Error('El contenido es requerido.')
+  }
+
+  const url = urlInput.value.trim()
+
+  const urlTitulo = urlTitleInput.value.trim()
+
+  if (urlTitulo && !url) {
+    focusSoon(urlInput)
+
+    throw new Error(
+      'No podés agregar un texto para el botón sin ingresar una URL.'
+    )
+  }
+
+  if (url && !esUrlHttpValida(url)) {
+    focusSoon(urlInput)
+
+    throw new Error('La URL debe comenzar con http:// o https://.')
   }
 
   imagePicker.validate()
@@ -277,6 +314,16 @@ function validarFormulario({
 /* ==========================================================
    HELPERS
 ========================================================== */
+
+function esUrlHttpValida(value) {
+  try {
+    const url = new URL(value)
+
+    return url.protocol === 'http:' || url.protocol === 'https:'
+  } catch {
+    return false
+  }
+}
 
 function obtenerTituloNoticia(noticia) {
   const titulo = String(noticia?.titulo ?? '').trim()

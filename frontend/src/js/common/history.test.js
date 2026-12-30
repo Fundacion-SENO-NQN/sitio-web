@@ -203,6 +203,46 @@ describe('history formatting and diff helpers', () => {
     expect(
       deleteDiff.changed.find((r) => r.key === 'informacion')?.beforeText
     ).toBe('Alias: seno.nqn')
+
+    const newsUrlDiff = computeHistoryDiff({
+      service_name: 'admin_noticias',
+      method: 'PATCH',
+      before: {
+        id: 9,
+        titulo: 'Campaña',
+        contenido: 'Texto',
+        fecha: '1 de mayo de 2026',
+        cant_img: 1,
+        url_id: null,
+        url: null,
+        url_titulo: null
+      },
+      after: {
+        id: 9,
+        titulo: 'Campaña',
+        contenido: 'Texto',
+        fecha: '1 de mayo de 2026',
+        cant_img: 1,
+        url_id: 4,
+        url: 'https://fundacionseno.org',
+        url_titulo: 'Ver campaña'
+      }
+    })
+
+    expect(newsUrlDiff.mode).toBe('update')
+    expect(newsUrlDiff.changed.map((r) => r.key)).toEqual([
+      'url',
+      'url_titulo'
+    ])
+    expect(newsUrlDiff.changed.map((r) => r.label)).toEqual([
+      'Enlace (URL)',
+      'Texto del enlace'
+    ])
+    expect(
+      [...newsUrlDiff.changed, ...newsUrlDiff.unchanged].some(
+        (r) => r.key === 'url_id'
+      )
+    ).toBe(false)
   })
 
   it('formats bingo quote helpers and deep equality checks accurately', () => {

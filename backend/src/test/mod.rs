@@ -11,6 +11,7 @@ mod logro;
 mod maintenance;
 mod metodo_donacion;
 mod multipart;
+mod noticia;
 mod password;
 mod password_reset;
 mod permission;

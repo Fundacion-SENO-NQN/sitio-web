@@ -3,7 +3,8 @@ use crate::{
     models::{
         history::{HistoryMethod, to_json, to_json_with_flag},
         noticia::{
-            ChangeOrderNoticia, Noticia, NoticiaMultipart, UpdateNoticia, noticia_image_key,
+            ChangeOrderNoticia, CreateNoticia, Noticia, UpdateNoticia, UrlNoticiaPatch,
+            noticia_image_key,
         },
     },
     repositories::{
@@ -12,10 +13,7 @@ use crate::{
     },
     services::order_history::build_order_snapshots,
     state::AppState,
-    utils::{
-        date_spanish::fecha_actual_espanol,
-        validation::{clean_optional_text, clean_required_text, validate_positive_id},
-    },
+    utils::validation::validate_positive_id,
 };
 use tracing::error;
 
@@ -51,27 +49,19 @@ pub(crate) async fn create(
     state: &AppState,
     admin_id: i64,
     service_id: i64,
-    payload: NoticiaMultipart,
+    data: CreateNoticia,
+    avif_images: Vec<Vec<u8>>,
 ) -> ApiResult<Noticia> {
-    let titulo = clean_required_text(payload.titulo, "El título es requerido.")?;
-    let contenido = clean_required_text(payload.contenido, "El contenido es requerido.")?;
-
-    if payload.images.is_empty() {
+    if avif_images.is_empty() {
         return Err(ApiError::BadRequest(String::from(
             "Debe enviarse al menos una imagen.",
         )));
     }
 
-    let fecha = match payload.fecha {
-        Some(value) if !value.trim().is_empty() => value.trim().to_owned(),
-        _ => fecha_actual_espanol(),
-    };
+    let image_count = avif_images.len();
+    let noticia = repository::create(&state.db, data).await?;
 
-    let image_count = payload.images.len();
-    let noticia =
-        repository::create(&state.db, fecha, titulo, contenido, image_count as i64).await?;
-
-    if let Err(err) = upload_images(state, noticia.id, payload.images).await {
+    if let Err(err) = upload_images(state, noticia.id, avif_images).await {
         error!(noticia_id = noticia.id, error = %err, "Error uploading news images");
         let _ = repository::delete(&state.db, noticia.id).await;
         let _ = delete_images(state, noticia.id, image_count).await;
@@ -99,7 +89,8 @@ pub(crate) async fn update(
     admin_id: i64,
     service_id: i64,
     id: i64,
-    payload: NoticiaMultipart,
+    mut update: UpdateNoticia,
+    avif_images: Vec<Vec<u8>>,
 ) -> ApiResult<Noticia> {
     validate_positive_id(id, "El id no es válido.")?;
 
@@ -107,22 +98,23 @@ pub(crate) async fn update(
         .await?
         .ok_or_else(|| ApiError::BadRequest(String::from("La noticia no existe.")))?;
 
-    let titulo = clean_optional_text(payload.titulo, "El título no puede estar vacío.")?;
-    let contenido = clean_optional_text(payload.contenido, "El contenido no puede estar vacío.")?;
-    let fecha = clean_optional_text(payload.fecha, "La fecha no puede estar vacía.")?;
+    if current.url_id.is_none()
+        && matches!(&update.url, Some(UrlNoticiaPatch::Update { url: None, .. }))
+    {
+        return Err(ApiError::BadRequest(
+            "Debe proporcionar una URL para crear el enlace.".into(),
+        ));
+    }
 
-    let has_new_images = !payload.images.is_empty();
-    let mut new_image_count = None;
+    let has_new_images = !avif_images.is_empty();
 
     if has_new_images {
-        let converted_len = payload.images.len();
+        let converted_len = avif_images.len();
 
-        upload_images(state, id, payload.images)
-            .await
-            .map_err(|err| {
-                error!(noticia_id = id, error = %err, "Error replacing news images");
-                ApiError::BadRequest(String::from("No se pudieron reemplazar las imágenes."))
-            })?;
+        upload_images(state, id, avif_images).await.map_err(|err| {
+            error!(noticia_id = id, error = %err, "Error replacing news images");
+            ApiError::BadRequest(String::from("No se pudieron reemplazar las imágenes."))
+        })?;
 
         if converted_len < current.cant_img as usize {
             let keys: Vec<String> = (converted_len..current.cant_img as usize)
@@ -137,21 +129,12 @@ pub(crate) async fn update(
             })?;
         }
 
-        new_image_count = Some(converted_len as i64);
+        update.cant_img = Some(converted_len as i64);
     }
 
-    let updated = repository::update(
-        &state.db,
-        id,
-        UpdateNoticia {
-            titulo,
-            contenido,
-            fecha,
-            cant_img: new_image_count,
-        },
-    )
-    .await?
-    .ok_or_else(|| ApiError::BadRequest(String::from("La noticia no existe.")))?;
+    let updated = repository::update(&state.db, id, update)
+        .await?
+        .ok_or_else(|| ApiError::BadRequest(String::from("La noticia no existe.")))?;
 
     repositories::history::record_update(
         &state.db,

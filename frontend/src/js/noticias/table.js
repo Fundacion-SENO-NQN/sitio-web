@@ -6,6 +6,7 @@ import {
   createCustomColumn,
   createImageCountColumn,
   createDateColumn,
+  createLinkColumn,
   createActionsColumn,
   formatDateTime
 } from '../common/table.js'
@@ -63,6 +64,28 @@ export function createNoticiasTable({
       }),
 
       crearColumnaFechaCreacion(),
+
+      createLinkColumn({
+        href: 'url',
+
+        text(noticia) {
+          return noticia.url_titulo || 'Abrir enlace'
+        },
+
+        emptyText: 'Sin enlace',
+
+        linkClassName: 'enlace-tabla',
+
+        ariaLabel(noticia) {
+          const texto = noticia.url_titulo || 'enlace de la noticia'
+
+          return (
+            `Abrir ${texto} de ` +
+            `${obtenerTitulo(noticia)} ` +
+            'en una nueva pestaña'
+          )
+        }
+      }),
 
       crearColumnaAcciones({
         onEdit,

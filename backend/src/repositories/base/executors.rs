@@ -62,6 +62,7 @@ where
         .await
 }
 
+#[allow(dead_code)]
 pub(crate) async fn obtener_con_limite<'c, T: Entidad>(
     ejecutor: impl PgExecutor<'c>,
     orden: impl CriteriosOrden,

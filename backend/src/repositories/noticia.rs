@@ -1,26 +1,50 @@
 use crate::{
     constants::noticia::LATEST_NEWS_LIMIT,
-    models::noticia::{ChangeOrderNoticia, Noticia, UpdateNoticia},
-    repositories::{
-        base::{self, Ordenamiento},
-        tablas::NOTICIAS,
-    },
+    error::{ApiError, ApiResult},
+    models::noticia::{ChangeOrderNoticia, CreateNoticia, Noticia, UpdateNoticia, UrlNoticiaPatch},
+    repositories::{base, tablas::NOTICIAS},
 };
-use sqlx::{AssertSqlSafe, PgPool};
+use sqlx::{PgExecutor, PgPool, Postgres, Transaction};
 use std::collections::HashSet;
 
 const NOTICIAS_ORDER_LOCK: i64 = 982_451_653;
 
-static COLUMNAS_NOTICIA_INSERT: &[&str] = &["fecha", "titulo", "orden", "contenido", "cant_img"];
+macro_rules! select_noticia {
+    ($clause:literal) => {
+        concat!(
+            "SELECT n.id, n.created_at, n.fecha, n.titulo, n.orden, ",
+            "n.contenido, n.cant_img, n.url_id, u.url, u.titulo AS url_titulo ",
+            "FROM noticias n LEFT JOIN url_noticias u ON u.id = n.url_id ",
+            $clause
+        )
+    };
+}
 
-static COLUMNAS_NOTICIA_UPDATE: &[&str] = &["fecha", "titulo", "contenido", "cant_img"];
+async fn fetch_noticia_by_id<'c>(
+    executor: impl PgExecutor<'c>,
+    id: i64,
+    for_update: bool,
+) -> Result<Option<Noticia>, sqlx::Error> {
+    let sql = if for_update {
+        select_noticia!("WHERE n.id = $1 FOR UPDATE OF n")
+    } else {
+        select_noticia!("WHERE n.id = $1")
+    };
+
+    sqlx::query_as::<_, Noticia>(sql)
+        .bind(id)
+        .fetch_optional(executor)
+        .await
+}
 
 /* ==========================================================
    OBTENER TODAS
 ========================================================== */
 
 pub async fn get_all(pool: &PgPool) -> Result<Vec<Noticia>, sqlx::Error> {
-    base::obtener_todos::<Noticia>(pool, Some(Ordenamiento::asc("orden"))).await
+    sqlx::query_as::<_, Noticia>(select_noticia!("ORDER BY n.orden ASC"))
+        .fetch_all(pool)
+        .await
 }
 
 /* ==========================================================
@@ -28,20 +52,14 @@ pub async fn get_all(pool: &PgPool) -> Result<Vec<Noticia>, sqlx::Error> {
 ========================================================== */
 
 pub async fn get_by_id(pool: &PgPool, id: i64) -> Result<Option<Noticia>, sqlx::Error> {
-    base::obtener_por_id::<Noticia>(pool, id).await
+    fetch_noticia_by_id(pool, id, false).await
 }
 
 /* ==========================================================
    CREAR
 ========================================================== */
 
-pub async fn create(
-    pool: &PgPool,
-    fecha: String,
-    titulo: String,
-    contenido: String,
-    cant_img: i64,
-) -> Result<Noticia, sqlx::Error> {
+pub(crate) async fn create(pool: &PgPool, data: CreateNoticia) -> ApiResult<Noticia> {
     let mut transaction = pool.begin().await?;
 
     /*
@@ -59,16 +77,40 @@ pub async fn create(
 
     let next_order = base::orden_maximo(&mut *transaction, &NOTICIAS, -1, 1).await?;
 
-    let sql = base::sql_insertar(&NOTICIAS, COLUMNAS_NOTICIA_INSERT, true)?;
+    let url_id = match data.url {
+        Some(url_data) => {
+            let id = sqlx::query_scalar::<_, i64>(
+                "INSERT INTO url_noticias (url, titulo) VALUES ($1, $2) RETURNING id",
+            )
+            .bind(url_data.url)
+            .bind(url_data.titulo)
+            .fetch_one(&mut *transaction)
+            .await?;
 
-    let noticia = sqlx::query_as::<_, Noticia>(AssertSqlSafe(sql))
-        .bind(fecha)
-        .bind(titulo)
-        .bind(next_order)
-        .bind(contenido)
-        .bind(cant_img)
-        .fetch_one(&mut *transaction)
-        .await?;
+            Some(id)
+        }
+        None => None,
+    };
+
+    let noticia_id = sqlx::query_scalar::<_, i64>(
+        r#"
+        INSERT INTO noticias (fecha, titulo, orden, contenido, cant_img, url_id)
+        VALUES ($1, $2, $3, $4, $5, $6)
+        RETURNING id
+        "#,
+    )
+    .bind(data.fecha)
+    .bind(data.titulo)
+    .bind(next_order)
+    .bind(data.contenido)
+    .bind(data.cant_img)
+    .bind(url_id)
+    .fetch_one(&mut *transaction)
+    .await?;
+
+    let noticia = fetch_noticia_by_id(&mut *transaction, noticia_id, false)
+        .await?
+        .ok_or(ApiError::InternalServerError)?;
 
     transaction.commit().await?;
 
@@ -79,36 +121,169 @@ pub async fn create(
    ACTUALIZAR
 ========================================================== */
 
-pub async fn update(
+pub(crate) async fn update(
     pool: &PgPool,
     id: i64,
     changes: UpdateNoticia,
-) -> Result<Option<Noticia>, sqlx::Error> {
+) -> ApiResult<Option<Noticia>> {
+    /*
+     * Avoid executing an unnecessary UPDATE when the request
+     * does not contain any changes.
+     */
+    if changes.is_empty() {
+        return Ok(fetch_noticia_by_id(pool, id, false).await?);
+    }
+
     let UpdateNoticia {
         fecha,
         titulo,
         contenido,
         cant_img,
+        url: url_patch,
     } = changes;
 
-    /*
-     * Avoid executing an unnecessary UPDATE when the request
-     * does not contain any changes.
-     */
-    if fecha.is_none() && titulo.is_none() && contenido.is_none() && cant_img.is_none() {
-        return get_by_id(pool, id).await;
+    let has_noticia_changes =
+        fecha.is_some() || titulo.is_some() || contenido.is_some() || cant_img.is_some();
+
+    let mut tx = pool.begin().await?;
+
+    let Some(current_url_id) =
+        sqlx::query_scalar::<_, Option<i64>>("SELECT url_id FROM noticias WHERE id = $1 FOR UPDATE")
+            .bind(id)
+            .fetch_optional(&mut *tx)
+            .await?
+    else {
+        return Ok(None);
+    };
+
+    if let Some(patch) = url_patch {
+        apply_url_patch(&mut tx, id, current_url_id, patch).await?;
     }
 
-    let sql = base::sql_actualizar_coalesce_por_id(&NOTICIAS, COLUMNAS_NOTICIA_UPDATE, true)?;
-
-    sqlx::query_as::<_, Noticia>(AssertSqlSafe(sql))
+    if has_noticia_changes {
+        let result = sqlx::query(
+            r#"
+            UPDATE noticias
+            SET
+                fecha = COALESCE($1, fecha),
+                titulo = COALESCE($2, titulo),
+                contenido = COALESCE($3, contenido),
+                cant_img = COALESCE($4, cant_img)
+            WHERE id = $5
+            "#,
+        )
         .bind(fecha)
         .bind(titulo)
         .bind(contenido)
         .bind(cant_img)
         .bind(id)
-        .fetch_optional(pool)
-        .await
+        .execute(&mut *tx)
+        .await?;
+
+        if result.rows_affected() != 1 {
+            return Ok(None);
+        }
+    }
+
+    let noticia = fetch_noticia_by_id(&mut *tx, id, false).await?;
+
+    tx.commit().await?;
+
+    Ok(noticia)
+}
+
+async fn apply_url_patch(
+    tx: &mut Transaction<'_, Postgres>,
+    noticia_id: i64,
+    current_url_id: Option<i64>,
+    patch: UrlNoticiaPatch,
+) -> ApiResult<()> {
+    match patch {
+        UrlNoticiaPatch::Clear => {
+            let Some(url_id) = current_url_id else {
+                return Ok(());
+            };
+
+            // Detach before deleting to avoid any foreign-key side effects on noticias.
+            let result = sqlx::query("UPDATE noticias SET url_id = NULL WHERE id = $1")
+                .bind(noticia_id)
+                .execute(&mut **tx)
+                .await?;
+            if result.rows_affected() != 1 {
+                return Err(ApiError::BadRequest(String::from("La noticia no existe.")));
+            }
+
+            sqlx::query(
+                r#"
+                DELETE FROM url_noticias AS u
+                WHERE u.id = $1
+                  AND NOT EXISTS (SELECT 1 FROM noticias AS n WHERE n.url_id = u.id)
+                "#,
+            )
+            .bind(url_id)
+            .execute(&mut **tx)
+            .await?;
+        }
+        UrlNoticiaPatch::Update {
+            url: new_url,
+            titulo: new_url_title,
+        } => {
+            if new_url.is_none() && new_url_title.is_none() {
+                return Err(ApiError::BadRequest(
+                    "No se enviaron cambios para el enlace de la noticia.".into(),
+                ));
+            }
+
+            if let Some(url_id) = current_url_id {
+                let title_was_sent = new_url_title.is_some();
+                let title_value = new_url_title.flatten();
+
+                let result = sqlx::query(
+                    r#"
+                    UPDATE url_noticias
+                    SET
+                        url = COALESCE($1, url),
+                        titulo = CASE WHEN $2 THEN $3 ELSE titulo END
+                    WHERE id = $4
+                    "#,
+                )
+                .bind(new_url)
+                .bind(title_was_sent)
+                .bind(title_value)
+                .bind(url_id)
+                .execute(&mut **tx)
+                .await?;
+
+                if result.rows_affected() != 1 {
+                    return Err(ApiError::NotFound);
+                }
+            } else {
+                let new_url = new_url.ok_or_else(|| {
+                    ApiError::BadRequest("Debe proporcionar una URL para crear el enlace.".into())
+                })?;
+
+                let new_url_id = sqlx::query_scalar::<_, i64>(
+                    "INSERT INTO url_noticias (url, titulo) VALUES ($1, $2) RETURNING id",
+                )
+                .bind(new_url)
+                .bind(new_url_title.flatten())
+                .fetch_one(&mut **tx)
+                .await?;
+
+                let result = sqlx::query("UPDATE noticias SET url_id = $1 WHERE id = $2")
+                    .bind(new_url_id)
+                    .bind(noticia_id)
+                    .execute(&mut **tx)
+                    .await?;
+
+                if result.rows_affected() != 1 {
+                    return Err(ApiError::BadRequest(String::from("La noticia no existe.")));
+                }
+            }
+        }
+    }
+
+    Ok(())
 }
 
 /* ==========================================================
@@ -127,7 +302,7 @@ pub async fn delete(pool: &PgPool, id: i64) -> Result<Option<Noticia>, sqlx::Err
     .execute(&mut *transaction)
     .await?;
 
-    let noticia = base::obtener_por_id_para_actualizar::<Noticia>(&mut *transaction, id).await?;
+    let noticia = fetch_noticia_by_id(&mut *transaction, id, true).await?;
 
     let Some(noticia) = noticia else {
         transaction.rollback().await?;
@@ -166,6 +341,19 @@ pub async fn delete(pool: &PgPool, id: i64) -> Result<Option<Noticia>, sqlx::Err
     .bind(temporary_base)
     .execute(&mut *transaction)
     .await?;
+
+    if let Some(url_id) = noticia.url_id {
+        sqlx::query(
+            r#"
+            DELETE FROM url_noticias AS u
+            WHERE u.id = $1
+              AND NOT EXISTS (SELECT 1 FROM noticias AS n WHERE n.url_id = u.id)
+            "#,
+        )
+        .bind(url_id)
+        .execute(&mut *transaction)
+        .await?;
+    }
 
     transaction.commit().await?;
 
@@ -318,10 +506,10 @@ pub enum ChangeOrderError {
 ========================================================== */
 
 pub async fn get_latest(pool: &PgPool) -> Result<Vec<Noticia>, sqlx::Error> {
-    base::obtener_con_limite::<Noticia>(
-        pool,
-        [Ordenamiento::desc("created_at"), Ordenamiento::desc("id")],
-        LATEST_NEWS_LIMIT,
-    )
+    sqlx::query_as::<_, Noticia>(select_noticia!(
+        "ORDER BY n.created_at DESC, n.id DESC LIMIT $1"
+    ))
+    .bind(LATEST_NEWS_LIMIT)
+    .fetch_all(pool)
     .await
 }
