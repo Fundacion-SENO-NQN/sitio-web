@@ -57,6 +57,7 @@ impl FrontendRebuildService {
     }
 
     pub(crate) fn start(self) {
+        println!("Frontend rebuild starting");
         if self.deploy_hook_url.is_none() {
             info!(
                 "Frontend rebuild worker disabled: CLOUDFLARE_PAGES_DEPLOY_HOOK is not configured"
@@ -74,9 +75,11 @@ impl FrontendRebuildService {
         tokio::spawn(async move {
             self.run().await;
         });
+        println!("Frontend rebuild started");
     }
 
     async fn run(self) {
+        println!("Frontend rebuild running");
         let mut interval = time::interval(Duration::from_secs(self.poll_seconds));
         interval.set_missed_tick_behavior(MissedTickBehavior::Skip);
 
@@ -91,6 +94,7 @@ impl FrontendRebuildService {
 
     /// Manually schedules a rebuild for changes that only touch R2 (not PostgreSQL).
     pub(crate) async fn mark_pending(&self) -> Result<(), sqlx::Error> {
+        println!("Frontend rebuild pending");
         if self.deploy_hook_url.is_none() {
             return Ok(());
         }
@@ -99,6 +103,7 @@ impl FrontendRebuildService {
     }
 
     pub(crate) async fn run_once(&self) -> Result<RebuildRunOutcome, DynError> {
+        println!("Frontend rebuild run once");
         let Some(hook_url) = self.deploy_hook_url.as_deref() else {
             return Ok(RebuildRunOutcome::Disabled);
         };

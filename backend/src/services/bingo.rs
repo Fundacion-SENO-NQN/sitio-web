@@ -56,11 +56,10 @@ pub(crate) async fn update(
 
     let bingo = repositories::bingo::update(&state.db, id, update).await?;
 
-    repositories::history::record(
+    repositories::history::record_update(
         &state.db,
         user_id,
         service_id,
-        HistoryMethod::Patch,
         to_json(&before_bingo),
         to_json(&bingo),
     )
