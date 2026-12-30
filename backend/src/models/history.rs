@@ -181,6 +181,32 @@ pub fn to_json_with_flag<T: Serialize>(value: &T, flag_key: &str, enabled: bool)
     Some(json_value)
 }
 
+/// Keys that the database refreshes on every write. They never represent an
+/// edit made by the user, so they must not be considered when deciding whether
+/// an audit entry is worth recording.
+const VOLATILE_SNAPSHOT_KEYS: [&str; 2] = ["created_at", "updated_at"];
+
+/// Returns `true` when `after` differs from `before` in at least one field
+/// that is meaningful for the audit trail.
+///
+/// - Volatile timestamps are ignored.
+/// - A missing key and an explicit `null` are considered equal.
+/// - Flags added by [`to_json_with_flag`] (e.g. `imagenes_actualizadas`) only
+///   exist in `after`, so they correctly count as a real change.
+pub fn snapshots_differ(before: &Option<Value>, after: &Option<Value>) -> bool {
+    match (before, after) {
+        (Some(Value::Object(before)), Some(Value::Object(after))) => {
+            let null = Value::Null;
+            before
+                .keys()
+                .chain(after.keys())
+                .filter(|key| !VOLATILE_SNAPSHOT_KEYS.contains(&key.as_str()))
+                .any(|key| before.get(key).unwrap_or(&null) != after.get(key).unwrap_or(&null))
+        }
+        (before, after) => before != after,
+    }
+}
+
 pub fn to_tagged_json<T: Serialize>(resource: &str, value: &T) -> Option<Value> {
     let mut json_value = serde_json::to_value(value).ok()?;
     match json_value {

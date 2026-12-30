@@ -155,11 +155,10 @@ pub(crate) async fn update(
         })?;
     }
 
-    repositories::history::record(
+    repositories::history::record_update(
         &state.db,
         admin_id,
         service_id,
-        HistoryMethod::Patch,
         to_json(&before_metodo),
         to_json_with_flag(&metodo, "icono_actualizado", icon_updated),
     )

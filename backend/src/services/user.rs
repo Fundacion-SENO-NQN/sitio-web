@@ -110,11 +110,10 @@ pub(crate) async fn set_active(
 
     let updated_user = repositories::user::set_active(&state.db, id, active).await?;
 
-    repositories::history::record(
+    repositories::history::record_update(
         &state.db,
         admin_id,
         service_id,
-        HistoryMethod::Patch,
         to_tagged_json("usuario", &before_user),
         to_tagged_json("usuario", &updated_user),
     )
@@ -199,11 +198,10 @@ pub(crate) async fn update(
 
     let updated_user = repositories::user::update(&state.db, id, user_update).await?;
 
-    repositories::history::record(
+    repositories::history::record_update(
         &state.db,
         admin_id,
         service_id,
-        HistoryMethod::Patch,
         to_tagged_json("usuario", &before_user),
         to_tagged_json("usuario", &updated_user),
     )

@@ -25,6 +25,13 @@ export function buildNewsFormData({
   order,
 
   /*
+   * Fecha de publicación en texto libre (ej.: "4 de noviembre de 2026").
+   * Opcional: si está vacía no se envía.
+   */
+  fecha,
+  date,
+
+  /*
    * Compatibilidad con componentes antiguos que entregan
    * una única imagen.
    */
@@ -74,6 +81,19 @@ export function buildNewsFormData({
   formData.append('orden', String(normalizedOrder))
 
   /*
+   * La fecha se envía solo si el usuario la completó:
+   *
+   * - Al crear, el backend usa la fecha enviada y solo genera la
+   *   de hoy cuando el campo no viene.
+   * - Al editar, el backend actualiza la fecha enviada y conserva
+   *   la existente cuando el campo no viene (un campo vacío
+   *   sería rechazado por el backend).
+   */
+  const normalizedDate = String(fecha ?? date ?? '').trim()
+
+  if (normalizedDate) formData.append('fecha', normalizedDate)
+
+  /*
    * Todos los archivos utilizan el mismo nombre de campo.
    *
    * En multipart se enviará:
@@ -85,13 +105,6 @@ export function buildNewsFormData({
   normalizedImages.forEach((currentImage) => {
     formData.append('images', currentImage, currentImage.name)
   })
-
-  /*
-   * No se envía fecha:
-   *
-   * - Al crear, el backend genera la fecha.
-   * - Al editar, conserva la fecha existente.
-   */
 
   return formData
 }

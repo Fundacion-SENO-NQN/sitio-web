@@ -1,7 +1,11 @@
 import { createFormModalController } from '../common/modalController.js'
 import { requireElement, focusSoon } from '../common/dom.js'
 import { buildNoticiaFormData } from './formData.js'
-import { getToken } from '../common/api.js'
+import {
+  createImageSelectionTracker,
+  loadCurrentImageFiles
+} from '../common/imageSelection.js'
+import { showToast } from '../common/toast.js'
 
 /* ==========================================================
    MODAL FACTORY
@@ -38,6 +42,12 @@ export function createNoticiaModal({
     '#noticia-fecha',
     'campo de fecha de la noticia'
   )
+
+  /*
+   * Recuerda las imágenes precargadas al editar para enviar
+   * archivos únicamente cuando el usuario los modificó.
+   */
+  const imageTracker = createImageSelectionTracker()
 
   /* ========================================================
      API CON BLOQUEO DE IMÁGENES
@@ -119,7 +129,8 @@ export function createNoticiaModal({
         titleInput,
         contentInput,
 
-        imagePicker
+        imagePicker,
+        imageTracker
       })
     },
 
@@ -131,7 +142,11 @@ export function createNoticiaModal({
 
         fecha: dateInput.value,
 
-        images: imagePicker.files
+        /*
+         * Si la selección es idéntica a la precargada, no se
+         * envían imágenes y el backend conserva las actuales.
+         */
+        images: imageTracker.filesToSend(imagePicker.files)
       })
     },
 
@@ -152,6 +167,8 @@ export function createNoticiaModal({
     },
 
     onOpenCreate() {
+      imageTracker.clear()
+
       imagePicker.setRequired(true)
 
       imagePicker.setHelpText(
@@ -166,46 +183,32 @@ export function createNoticiaModal({
         'Dejá este campo vacío para conservar las imágenes actuales.'
       )
 
-      const API_URL = (import.meta.env.PUBLIC_API_URL ?? '').replace(/\/+$/, '')
+      imageTracker.clear()
 
-      const count = item.cant_img ?? 1
-      const id = item.id
+      const files = await loadCurrentImageFiles({
+        endpoint: '/noticias/proxy-image',
+        id: item.id,
+        count: item.cant_img ?? 1,
+        fileName: (index) => `noticia_${item.id}_img_${index}.avif`
+      })
 
-      const files = []
+      if (!files || files.length === 0) {
+        showToast(
+          'No se pudieron cargar las imágenes actuales. Se conservarán sin cambios.',
+          'warning'
+        )
 
-      for (let index = 0; index < count; index++) {
-        const proxyUrl = `${API_URL}/noticias/proxy-image?id=${id}&index=${index}`
-        const fileName = `noticia_${id}_img_${index}.avif`
-
-        try {
-          const token = getToken()
-          const headers = {}
-          if (token) headers['Authorization'] = `Bearer ${token}`
-
-          const response = await fetch(proxyUrl, { headers, cache: 'no-cache' })
-          if (response.ok) {
-            const blob = await response.blob()
-            const file = new File([blob], fileName, { type: blob.type })
-            files.push(file)
-          } else {
-            console.error(
-              `Fetch not ok for image ${index} for noticia ${id}`
-            )
-          }
-        } catch (error) {
-          console.error(
-            `Failed to fetch image ${index} for noticia ${id}`,
-            error
-          )
-        }
+        return
       }
 
-      if (files.length > 0) {
-        imagePicker.setFiles(files, { synchronizeInput: true })
-      }
+      imagePicker.setFiles(files, { synchronizeInput: true })
+
+      imageTracker.setOriginal(imagePicker.files)
     },
 
     onClose() {
+      imageTracker.clear()
+
       imagePicker.setDisabled(false)
 
       imagePicker.reset()
@@ -225,7 +228,8 @@ function validarFormulario({
   titleInput,
   contentInput,
 
-  imagePicker
+  imagePicker,
+  imageTracker
 }) {
   const titulo = titleInput.value.trim()
 
@@ -259,6 +263,14 @@ function validarFormulario({
 
       throw error
     }
+  } else if (imageTracker.hasOriginal && imagePicker.count === 0) {
+    /*
+     * Se precargaron las imágenes actuales y el usuario las quitó
+     * todas: no hay forma de interpretarlo como "conservar".
+     */
+    imagePicker.focus()
+
+    throw new Error('La noticia debe conservar al menos una imagen.')
   }
 }
 

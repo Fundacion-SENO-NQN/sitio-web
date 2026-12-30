@@ -56,11 +56,10 @@ pub(crate) async fn update(
 
     let role = repositories::role::update(&state.db, id, request).await?;
 
-    repositories::history::record(
+    repositories::history::record_update(
         &state.db,
         admin_id,
         service_id,
-        HistoryMethod::Patch,
         Some(role_snapshot(&before_role)),
         Some(role_snapshot(&role)),
     )

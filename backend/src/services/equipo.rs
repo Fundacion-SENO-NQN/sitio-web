@@ -99,11 +99,10 @@ pub(crate) async fn update(
             })?;
     }
 
-    repositories::history::record(
+    repositories::history::record_update(
         &state.db,
         user_id,
         service_id,
-        HistoryMethod::Patch,
         to_json(&before_member),
         to_json_with_flag(&member, "imagen_actualizada", image_updated),
     )

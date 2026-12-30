@@ -43,3 +43,5 @@ backend/Dockerfile
 
 .tmp
 ~*
+
+other/
